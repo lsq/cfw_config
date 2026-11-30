@@ -3,47 +3,6 @@
  * @param {} key
  * @returns {Promise<Array<{url: string, name: string, latency: number}>>}
  */
-async function fetchProxyList() {
-  const response = await fetch('https://gh-fast.com/api/proxy-config.json', {
-    credentials: 'omit',
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (X11; Linux x86_64; rv:151.0) Gecko/20100101 Firefox/151.0',
-      Accept: '*/*',
-      'Accept-Language':
-        'zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5',
-      'Alt-Used': 'gh-fast.com',
-      'Sec-Fetch-Dest': 'empty',
-      'Sec-Fetch-Mode': 'cors',
-      'Sec-Fetch-Site': 'same-origin',
-      'Sec-GPC': '1',
-      Priority: 'u=4',
-      Pragma: 'no-cache',
-      'Cache-Control': 'no-cache',
-    },
-    referrer: 'https://gh-fast.com/',
-    method: 'GET',
-    mode: 'cors',
-  });
-
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
-
-  const data = await response.json();
-  if (!data.success) {
-    throw new Error('API returned success: false');
-  }
-
-  const options = data.data?.options || [];
-  return options
-    .map((opt) => ({
-      url: `${opt.url}/`,
-      name: opt.name,
-      latency: opt.latency,
-    }))
-    .sort((a, b) => (a.latency ?? Infinity) - (b.latency ?? Infinity));
-}
 
 const git_mxg_pub = 'https://git.mxg.pub/';
 const git_mxg_pub_api = `${git_mxg_pub}api/github/list`;
@@ -93,16 +52,61 @@ function fetchProxyListSync() {
   }
 }
 
+async function fetchProxyList() {
+  try {
+    const response = await fetch(git_mxg_pub_api, {
+      credentials: 'omit',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64; rv:151.0) Gecko/20100101 Firefox/151.0',
+        Accept: '*/*',
+        'Accept-Language':
+          'zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5',
+        'Alt-Used': 'gh-fast.com',
+        'Sec-Fetch-Dest': 'empty',
+        'Sec-Fetch-Mode': 'cors',
+        'Sec-Fetch-Site': 'same-origin',
+        'Sec-GPC': '1',
+        Priority: 'u=4',
+        Pragma: 'no-cache',
+        'Cache-Control': 'no-cache',
+      },
+      referrer: git_mxg_pub,
+    });
+
+    if (!response.status === 200) {
+      console.log(`HTTP error! status: ${response.status}`);
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
+
+    const data = response.json();
+    if (!data.data) {
+      throw new Error('API returned success: false');
+    }
+
+    const options = data?.data || [];
+    return options
+      .map((opt) => ({
+        url: `${opt.url}/`,
+        name: opt.name,
+        latency: opt.latency,
+      }))
+      .sort((a, b) => (a.latency ?? Infinity) - (b.latency ?? Infinity));
+  } catch {
+    return [{ url: 'https://gh-proxy.org/', name: 'ghproxy', latency: 1 }];
+  }
+}
+
 function uniqueArray(arr) {
   if (!arr || arr.length == 0) return;
   return [...new Set(arr)];
 }
 
-function checkProxy(proxyHost) {
+async function checkProxy(proxyHost) {
   const url = `${proxyHost}/raw.githubusercontent.com/HenryChiao/MIHOMO_YAMLS/main/THEDOC/THE_REAL_README.md`;
 
   try {
-    const response = fetch(url, {
+    const response = await fetch(url, {
       timeout: 5000,
       headers: {
         'User-Agent':
@@ -131,10 +135,10 @@ function checkProxy(proxyHost) {
   }
 }
 
-function getProxyWithFallback(sources) {
+async function getProxyWithFallback(sources) {
   for (const source of sources) {
     console.log(`\n🔄 正在尝试: ${source}`);
-    const ok = checkProxy(source);
+    const ok = await checkProxy(source);
 
     if (ok) {
       return { success: true, source };
@@ -227,8 +231,7 @@ function mergeNameserverPolicy(originalConfig, newPolicy) {
   return merged;
 }
 
-// async function main(config) {
-function main(config) {
+async function main(config) {
   // 如果ipv6连接不通，在flClash上会出现同步providers失败
   // 那么就会VPN代理不通，需要切换github下载代理链接
   // https://testipv6.cn/index.html.zh_CN
@@ -238,7 +241,7 @@ function main(config) {
     'https://v6.gh-proxy.org/',
     'https://gh-proxy.org/',
     'https://hk.gh-proxy.org/',
-    'https://gh-proxy.cn/github/',
+    'https://eo.gh-proxy.cn/github/',
     'https://fastgit.cc/',
     'https://gh.jasonzeng.dev/',
     'https://gp.zkitefly.eu.org/',
@@ -247,15 +250,15 @@ function main(config) {
     'https://ghproxy.vip/',
     'https://gitproxy.mrhjx.cn/',
   ];
-  const ghfast = fetchProxyListSync();
+  const ghfast = await fetchProxyList();
   console.log(ghfast);
   const ghfastUrl = ghfast.map((itm) => itm.url);
   const proxy_sources = uniqueArray([
     ...githubProxies,
     ...ghfastUrl,
   ]);
-  const result = getProxyWithFallback(proxy_sources);
-    const githubProxy = result.success ? result.source : 'https://gh-proxy.org/';
+  const result = await getProxyWithFallback(proxy_sources);
+  const githubProxy = result.success ? result.source : 'https://gh-proxy.org/';
   const url = [
     `${githubProxy}https://github.com/ssrsub/ssr/raw/refs/heads/master/clash.yaml`, // 0
     `${githubProxy}https://github.com/snakem982/proxypool/raw/refs/heads/main/source/clash-meta.yaml`, // 1
@@ -345,6 +348,8 @@ function main(config) {
     },
     ...(config.proxies || []),
   ];
+
+  config.dns.listen = "0.0.0.0:15353"
 
   // 3. ✅ 核心：一行合并
   // config.dns['nameserver-policy'] = merge({},config.dns?.['nameserver-policy'] || {}, newPolicy);
