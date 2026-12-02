@@ -23,17 +23,16 @@ allowBuilds:
   '@bratel/registry-js': true
   '@bratel/webcrack': true
   es5-ext: true
+  esbuild: true
   isolated-vm: true
   registry-js: true
   ts-punycode: true
-
-ignoredBuiltDependencies:
-  - registry-js
-
-onlyBuiltDependencies:
-  - '@bratel/registry-js'
-  - '@bratel/webcrack'
-  - es5-ext
-  - isolated-vm
-  # - registry-js
-  - ts-punycode
+permissions:
+  tsdown:
+    skills: true
+skills:
+  dirs:
+    - .agents/skills
+    - .claude/skills
+    - .gemini/skills
+    - .github/skills

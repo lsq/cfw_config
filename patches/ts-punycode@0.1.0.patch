@@ -7,7 +7,7 @@ index c0792c9c37e339fdf90a5396d2e665d0565a1d7b..2a11dbcc0ca741c8253cc1924c046722
  // src/index.ts
  var src_default = punycode_default;
 -export {
-+module.export = {
++module.exports = {
    ucs2encode,
    ucs2decode,
    toUnicode,

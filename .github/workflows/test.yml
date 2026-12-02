@@ -50,8 +50,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: clashUrlLibs
-          path:
+          path: |
             lib
+            dist
 
             #      - name: check auth
             #        run: |

@@ -1,9 +1,17 @@
-skipApiFailed: true         # 可选，默认 true；false 时失败项也参与本地测速
+skipApiFailed: false # 可选，默认 true；false 时失败项也参与本地测速
+updateInterval: 36000000 # 毫秒；JSON/ts 源结果和代理测速结果在 10 分钟内复用，0 表示不缓存
+# cacheFile: ./githubProxy.cache.json # 可选，默认与 githubProxy.yaml 同目录
 
 latencyTest:
-  target: https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip   # 稳定的公开小文件
+  #target: https://github.com/PowerShell/PowerShell/raw/refs/heads/master/README.md  # 稳定的公开小文件；测速时自动追加 ?t=<时间戳>
+  target: https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/hashes.sha256  # 测速时自动追加 ?t=<时间戳>
+  expect: ''
   timeout: 5000
   concurrency: 20
+
+proxies:                    # 静态代理，优先于 providers，并与它们一起参与本地测速
+  - https://gh-proxy.com
+  - https://gh.dpik.top
 
 providers:
   - name: hiwiki

@@ -9,3 +9,12 @@ ssInfo.html
 mihomo_*.json
 *.log
 t_modified_fl.yaml
+dist
+githubProxy.cache.json
+githubProxy.cache.json.lock
+.github/skills
+.claude
+.gemini
+.agents/skills
+debug-output
+outputs

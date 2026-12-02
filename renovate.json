@@ -12,7 +12,7 @@
       "automerge": true
     },
     {
-      "matchPackageNames": ["js-yaml", "pyodide"],
+      "matchPackageNames": ["js-yaml", "pyodide", "typescript"],
       "major": { "enabled": false }
     }
   ],
