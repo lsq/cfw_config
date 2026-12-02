@@ -1,5 +1,21 @@
 method: 2 # 方案一；修复策略，方案二：模板策略
 templateset: 1 # 采用模板策略时，采用哪个模板, 可以是字符串，或者数字
+githubProxyConfig: ./githubProxy.yaml
+downloadDir: ./download
+outputDir: ./output
+
+group:
+  by: provider              # provider（默认） | region | type
+  # regionRules:            # 可选，覆盖或扩展内置正则
+  #   HK: "香港|HK|Hong ?Kong"
+
+test:
+  engine: mihomo            # mihomo | tcp
+  mihomoPath: ./downloads/mihomo.exe        # 找不到则降级 tcp 并提示
+  url: https://www.gstatic.com/generate_204
+  timeout: 5000
+  concurrency: 50
+
 fileName:
 # - ssrsub-vless.txt
 # - ssrsub-hysteria2.txt

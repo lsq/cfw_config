@@ -1,0 +1,27 @@
+skipApiFailed: true         # 可选，默认 true；false 时失败项也参与本地测速
+
+latencyTest:
+  target: https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip   # 稳定的公开小文件
+  timeout: 5000
+  concurrency: 20
+
+providers:
+  - name: hiwiki
+    type: json
+    api: https://git.hiwiki.org/data/mirror-speeds.json
+    path: mirrors
+    urlField: base
+    statusField: status
+    okValues: [ok]
+  - name: mxg
+    type: json
+    api: https://git.mxg.pub/api/github/list
+    path: data
+    urlField: url
+    statusField: status
+    okValues: [success]
+  - name: ghproxy-next
+    type: ts-array
+    api: https://github.com/hubporg/ghproxy-next/blob/main/components/nodes.ts
+    export: PROXY_NODES
+    urlField: value         # 裸域名，规范化时补 https://
