@@ -28,6 +28,7 @@ function makeConfig(
     downloadUpdateInterval: 0,
     updateInterval: 0,
     providers,
+    sources: {},
     group: { by: groupBy },
     test: {
       engine: 'tcp',
@@ -121,10 +122,7 @@ describe('dedupeProviders provider mode', () => {
     });
     expect(meta.skipped).toEqual({ 'skip-only': 'skipped' });
     await expect(
-      readFile(
-        path.join(config.outputDir, 'nodp', 'unused_nodp.yaml'),
-        'utf8'
-      )
+      readFile(path.join(config.outputDir, 'nodp', 'unused_nodp.yaml'), 'utf8')
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

@@ -58,6 +58,20 @@ export async function loadConfig(configPath: string): Promise<Config> {
     githubProxyConfig: path.resolve(base, config.githubProxyConfig),
     downloadDir: path.resolve(base, config.downloadDir),
     outputDir: path.resolve(base, config.outputDir),
+    sources: Object.fromEntries(
+      Object.entries(config.sources).map(([id, source]) => [
+        id,
+        {
+          ...source,
+          ...(source.providersFile
+            ? { providersFile: path.resolve(base, source.providersFile) }
+            : {}),
+          ...(source.mainConfig
+            ? { mainConfig: path.resolve(base, source.mainConfig) }
+            : {}),
+        },
+      ])
+    ),
     test: { ...config.test, mihomoPath, mihomoPaths },
   };
 }

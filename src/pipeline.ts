@@ -2,7 +2,14 @@ import { loadConfig } from './config/load';
 import type { Config, GroupBy } from './config/schema';
 import { dedupeProviders, type DedupeSummary } from './dedupe/stage';
 import { downloadProviders, type DownloadResult } from './downloader';
-import { testProxies, type Engine, type TestSummary } from './tester';
+import {
+  DEFAULT_SOURCE_ID,
+  resolveProviderSource,
+  type ResolvedSource,
+} from './sources';
+import { type Engine, type TestSummary } from './tester';
+import { runSourceTest } from './tester/coordinator';
+import { logger } from './utils/logger';
 
 export type Stage = 'download' | 'dedupe' | 'test';
 export const STAGES: readonly Stage[] = ['download', 'dedupe', 'test'];
@@ -10,6 +17,8 @@ export const STAGES: readonly Stage[] = ['download', 'dedupe', 'test'];
 export interface RunOptions {
   /** config.yaml 路径 */
   config: string;
+  /** 节点来源；默认 custom */
+  source?: string;
   /** 只运行这一个阶段 */
   stage?: Stage;
   /** 从这个阶段开始运行到结束（用于从中间恢复）；与 stage 同时给出时以 stage 为准 */
@@ -25,6 +34,8 @@ export interface RunOptions {
 }
 
 export interface RunSummary {
+  source: string;
+  resolvedSource: ResolvedSource;
   download?: DownloadResult[];
   dedupe?: DedupeSummary;
   test?: TestSummary;
@@ -51,15 +62,30 @@ export async function run(options: RunOptions): Promise<RunSummary> {
   assertOneOf('engine', options.engine, ['mihomo', 'tcp'] as const);
 
   const config = await loadConfig(options.config);
-  const effective: Config = options.groupBy
-    ? { ...config, group: { ...config.group, by: options.groupBy } }
-    : config;
+  const sourceId = options.source ?? DEFAULT_SOURCE_ID;
+  const resolved = await resolveProviderSource(config, sourceId);
+  const effective: Config = {
+    ...resolved.config,
+    ...(options.groupBy
+      ? { group: { ...resolved.config.group, by: options.groupBy } }
+      : {}),
+    ...(options.engine
+      ? { test: { ...resolved.config.test, engine: options.engine } }
+      : {}),
+  };
+  logger.info(
+    `[source] ${resolved.id}: ${effective.providers.length} 个 provider，` +
+      `输出 ${effective.outputDir}，下载 ${effective.downloadDir}`
+  );
 
   const stages: readonly Stage[] = options.stage
     ? [options.stage]
     : STAGES.slice(STAGES.indexOf(options.from ?? 'download'));
 
-  const summary: RunSummary = {};
+  const summary: RunSummary = {
+    source: resolved.id,
+    resolvedSource: resolved,
+  };
   for (const stage of stages) {
     if (stage === 'download') {
       summary.download = await downloadProviders(effective, {
@@ -68,7 +94,7 @@ export async function run(options: RunOptions): Promise<RunSummary> {
     } else if (stage === 'dedupe') {
       summary.dedupe = await dedupeProviders(effective);
     } else {
-      summary.test = await testProxies(effective, {
+      summary.test = await runSourceTest(effective, resolved.id, {
         engine: options.engine,
         force: options.force,
       });

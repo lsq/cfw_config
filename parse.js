@@ -51,16 +51,21 @@ module.exports.parse = async (
   console.log('内存使用情况:', process.memoryUsage());
   console.log('运行时间 (秒):', process.uptime());
 
-  if (name === 'custom') {
+  const sourceOptions = {
+    // 可按需覆盖 config.yaml.sources 中的值
+    // custom: { useTested: false, testBeforeGenerate: false },
+    // flClashNode: { useTested: false },
+    // jiedian: { useTested: true, testBeforeGenerate: true },
+  };
+  const sourceIds = new Set(['custom', 'flClashNode', 'jiedian']);
+
+  if (sourceIds.has(name)) {
     console.log(`开始生成genClashCfg`);
-    const newRaw = await genClashCfg();
+    const newRaw = await genClashCfg({
+      source: name,
+      ...(sourceOptions[name] || {}),
+    });
     console.log(`genClashCfg生成成功...`);
-    return newRaw;
-    // return raw
-  } else if (name === 'flClashNode') {
-    console.log(`开始生成flClashNode`);
-    const newRaw = await genClashCfg({ useDefConfig: false });
-    console.log(`flClashNode生成成功...`);
     return newRaw;
   }
 

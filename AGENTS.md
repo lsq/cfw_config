@@ -8,9 +8,9 @@
 
 三个阶段，每个阶段都落盘，可单独运行，也可从中间阶段恢复：
 
-1. **download**：读取 `config.yaml` 的 `providers[].url`，下载到 `./download/`。GitHub 地址通过「GitHub 代理池」加速。
-2. **dedupe**：解析下载文件为 Clash 节点，全局去重，分组后写入 `./output/nodp/`。
-3. **test**：对去重后的节点做可用性和延迟测试，写入 `./output/tested/`。
+1. **download**：读取当前来源的 providers，下载到共享的 `./downloads/`。GitHub 地址通过「GitHub 代理池」加速。
+2. **dedupe**：解析下载文件为 Clash 节点，全局去重，分组后写入 `./outputs/{source}/nodp/`。
+3. **test**：对去重后的节点做可用性和延迟测试，写入 `./outputs/{source}/tested/`。
 
 中间件「GitHub 代理池」：读取 `githubProxy.yaml`，从多个 API 获取 GitHub 代理前缀，合并去重，本地测延迟，按延迟升序返回。
 
@@ -41,8 +41,9 @@
 
 常用脚本：`pnpm dev`、`pnpm build`、`pnpm test`、`pnpm typecheck`。
 
-构建说明：`pnpm build` 同时产出 `dist/`（库入口 + CLI）和 `lib/`（`src/utils/*.ts` 逐个编译为 CJS，
-不生成声明文件）。`build`/`test` 通过 `scripts/run-with-rolldown-binding.mjs` 启动；在 Windows GNU
+构建说明：`pnpm build` 统一产出到 `lib/`（库入口、CLI、`src/utils/*.ts` 子入口，ESM + CJS + d.ts）。
+ESM 使用 `.mjs`/`.d.mts`，CJS 使用 `.js`/`.d.ts`；构建会生成 `lib/package.json`（`"type": "commonjs"`），
+因此旧的 `require('./lib/xxx')` 路径继续可用。`build`/`test` 通过 `scripts/run-with-rolldown-binding.mjs` 启动；在 Windows GNU
 Node 环境下该脚本自动设置 `NAPI_RS_NATIVE_LIBRARY_PATH=@rolldown/binding-win32-<arch>-msvc`，
 无需手工配置；如环境已有别处的 MSVC `.node`，可在运行前自行设置同名环境变量覆盖。
 
@@ -51,7 +52,7 @@ Node 环境下该脚本自动设置 `NAPI_RS_NATIVE_LIBRARY_PATH=@rolldown/bindi
 ```
 ├─ package.json / pnpm-lock.yaml / tsconfig.json
 ├─ tsdown.config.ts / vitest.config.ts
-├─ config.yaml / githubProxy.yaml          # 示例配置
+├─ config.yaml / githubProxy.yaml / jd.yaml # 示例配置
 ├─ src/
 │  ├─ types.ts       # ClashProxy 等共享类型
 │  ├─ output.ts      # 写/读节点 YAML、清理旧产物
@@ -67,7 +68,9 @@ Node 环境下该脚本自动设置 `NAPI_RS_NATIVE_LIBRARY_PATH=@rolldown/bindi
 │  ├─ parser/        yaml.ts, share-links.ts, index.ts
 │  ├─ dedupe/        key.ts, index.ts（纯函数）, stage.ts（Stage 2：读文件→去重→分组→写文件）
 │  ├─ grouper/       index.ts（provider / region / type 三种策略）
-│  ├─ tester/        types.ts, mihomo.ts, mihomo-binary.ts, tcp.ts, index.ts
+│  ├─ sources/       index.ts（custom / flClashNode / jiedian 来源解析）
+│  ├─ tester/        types.ts, mihomo.ts, mihomo-binary.ts, tcp.ts, index.ts,
+│  │                 manifest.ts, coordinator.ts
 │  ├─ utils/
 │  │  ├─ pool.ts, fetch.ts, single-flight.ts, logger.ts, github.ts   # 本项目自写
 │  │  ├─ converter.ts                   # 原样，不要修改
@@ -87,10 +90,21 @@ Node 环境下该脚本自动设置 `NAPI_RS_NATIVE_LIBRARY_PATH=@rolldown/bindi
 
 ```yaml
 githubProxyConfig: ./githubProxy.yaml
-downloadDir: ./download
-outputDir: ./output
+downloadDir: ./downloads
+outputDir: ./outputs
 downloadUpdateInterval: 600000   # providers 下载文件复用时间（毫秒）；0 表示每次重新下载
 updateInterval: 600000           # Stage 3 节点测速结果复用时间（毫秒）；0 表示每次都测
+
+sources:
+  custom:
+    type: config               # 使用下面 providers 数组
+  flClashNode:
+    type: flclash              # 使用 genFlclashNode()
+  jiedian:
+    type: file
+    providersFile: ./jd.yaml   # 与 providers 数组同格式
+    useTested: false
+    testBeforeGenerate: false
 
 providers:
   - name: fanpx
@@ -198,9 +212,20 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 全部失败返回固定的`https://gh-proxy.org`
 - 代理使用方式是前缀拼接：`{proxy}/https://raw.githubusercontent.com/...`。
 
-### 5.2 Stage 1 下载与文件名
+### 5.2 来源（sources）
 
-- 输出到 `./download/`，文件名 `{name}_{URL 路径最后一段}`，去掉 query 和 hash。
+- `sources.<id>.type`：`config`（`config.yaml.providers`）、`flclash`（`genFlclashNode()`）、`file`（`jd.yaml`）。
+- `custom` 是默认来源；未配置 `sources` 或 CLI 未给 `--source` 时行为等同 `custom`。
+- `useTested: true` 时 method 1/2 读取 `outputs/{source}/tested`；默认 `false`。
+- `testBeforeGenerate: true` 只在 `useTested: true` 时生效：同进程动态导入 `lib/index.mjs` 并调用导出的 `run()`，
+  先执行 download → dedupe → test，再生成配置。不要在 `genMihomo` 中 spawn 子进程，否则会丢失 single-flight 和取消语义。
+- 所有 CFW 产物路径都带 `{source}`：`outputs/{source}/nodp`、`outputs/{source}/tested`、`outputs/{source}/generated`。
+- `downloads/` 由所有来源共用；来源之间只隔离 nodp、tested、manifest 和生成配置。
+- `parse.js` 的 `custom`、`flClashNode`、`jiedian` profile 分别路由到同名来源，其他 profile 继续走原有合并逻辑。
+
+### 5.3 Stage 1 下载与文件名
+
+- 输出到共享 `./downloads/`，文件名 `{name}_{URL 路径最后一段}`，去掉 query 和 hash。
 - `downloadUpdateInterval`（毫秒，默认 `0`）按目标文件逐个判断：文件存在、非空且 mtime 年龄小于间隔时跳过下载，
   返回 `via: 'cache'`；过期或缺失才重新下载。该设置只影响下载文件，仍会执行 GitHub 代理测速。
   - `.../source/clash-meta.yaml` → `fanpx_clash-meta.yaml`
@@ -214,7 +239,7 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 非 GitHub 域名直连。GitHub 地址按延迟顺序依次尝试代理，全部失败后直连兜底。
 - 每个 GitHub 文件最多尝试前 8 个代理（`maxProxyAttempts`），随后直连，最后再试配置里写的原始地址；响应为空或是 HTML 页面视为失败。
 
-### 5.3 Stage 2 解析、去重、分组
+### 5.4 Stage 2 解析、去重、分组
 
 - 文件位置由 `planDownloads(config.providers)` 重新计算得到（纯函数，和 Stage 1 完全一致），**不按文件名前缀匹配**——前缀匹配在 provider 名带下划线时会串（`a` 与 `a_b`）。
 - provider 的 `mode`：`normal`（默认）正常处理；`skipTest` 参与去重和分组，但 Stage 3 不测速；
@@ -232,17 +257,17 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 全局去重，保留首次出现的节点。顺序为 config 中 provider 的顺序，再按 url 顺序。同一节点同时出现在多个 provider，只保留在先出现的 provider 的文件里。
 - 重名但 key 不同的节点加后缀 `-2`、`-3`，保证全局 name 唯一。
 - 去重和重名处理都在分组之前完成。
-- 分组后额外写 `output/nodp/.nodp-meta.json`，记录每个分组文件内「节点 name → provider」。节点 YAML 本身不增加自定义字段；
+- 分组后额外写 `outputs/{source}/nodp/.nodp-meta.json`，记录每个分组文件内「节点 name → provider」。节点 YAML 本身不增加自定义字段；
   `group.by: region/type` 时 Stage 3 依赖该元数据识别 `skipTest` 节点。
 - 分组（`group.by`）：
   - `provider`（默认）：节点归属首次出现它的 provider，输出 `{name}_nodp.yaml`。
   - `region`：对节点名做正则匹配，内置 HK、TW、JP、SG、US、KR、UK，未匹配归入 `other`，可用 `regionRules` 扩展。输出 `HK_nodp.yaml` 等。
   - `type`：按 `type` 字段，输出 `vmess_nodp.yaml` 等。
 - 节点内部带来源 provider 标记，写文件时必须剔除。
-- 写出前清理 `output/nodp/` 下旧的 `*_nodp.yaml`，避免切换分组方式后残留过期文件。
+- 写出前清理 `outputs/{source}/nodp/` 下旧的 `*_nodp.yaml`，避免切换分组方式后残留过期文件。
 - YAML 解析使用 `js-yaml` 的 `json: true`：订阅文件常有重复 key，默认会整个文件解析失败。
 
-### 5.4 分享链接适配层 `parser/share-links.ts`
+### 5.5 分享链接适配层 `parser/share-links.ts`
 
 对接 `src/utils/converter.ts` 的 `linkToClash`(若其他函数可用，直接用其他函数)：
 
@@ -257,7 +282,7 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - converter.ts 里这些类型没有 import 语句，很可能是全局（ambient）声明。因此 `tsconfig.json` 的 `include` 必须覆盖 `src/utils/types/**/*`，tsdown 生成 d.ts 时也要确认能解析到。
 - `src/utils/` 里同时有自写文件（`pool.ts`、`fetch.ts`、`logger.ts`）和原有文件，并在 `src/utils/README.md` 列出清单，避免日后误改。
 
-### 5.5 Stage 3 可用性与延迟测试
+### 5.6 Stage 3 可用性与延迟测试
 
 - 默认 mihomo：生成临时配置启动内核，调用 `/proxies/{name}/delay`，并发测试，结束后关闭进程（含异常退出路径）。
 - 临时配置启用 `ipv6: true`，IPv4 与 IPv6 节点（含仅能解析出 AAAA 的域名）一起参与测速。
@@ -265,14 +290,20 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 内核选择顺序：当前平台的 `test.mihomoPaths.windows` / `test.mihomoPaths.linux` 数组按顺序尝试；
   都不可用时回退 `test.mihomoPath`；再不可用时在系统 PATH 中查找 `mihomo`。含路径分隔符的候选按配置文件目录解析。
 - 每个 `{key}_nodp.yaml` 输出一个 `{key}_tested.yaml`：剔除不可用节点，按延迟升序排列，YAML 内容保持干净，**不要往节点里写自定义字段**（避免 Clash 内核对未知字段报错）。
+- 每次真正测速写入独立的 `.snapshots/{epoch}-{time}` 目录；所有文件完成后最后原子提交 `tested/.manifest.json`。
+  manifest 记录文件相对路径、sha256、report sha256、来源、epoch、provider/测试配置 hash。
+- 取消或失败不提交 manifest，并删除本次 staging snapshot；上一版 tested、manifest 和扁平文件保持可用。
+- 同一来源相同 fingerprint 的并发请求合并；不同 fingerprint 取消旧任务，不排队。不同来源并行。
+- `outputs/{source}/.test-status.json` 记录 `idle | running | succeeded | failed | canceled`、epoch 和错误信息。
+- 扁平 `{key}_tested.yaml` / `{key}_tested.report.json` 在 manifest 提交后同步，供旧脚本继续读取。
 - `mode: skipTest` 的节点不进入 mihomo/TCP 测速，直接作为结果保留。纯 `skipTest` 文件保持原顺序；
   混合文件先输出测速成功节点（按延迟升序），再按原顺序追加 bypass 节点。
 - 延迟、引擎、失败原因写入同名 `{key}_tested.report.json`。
 - report 对 bypass 节点使用 `ok: true`、`bypassed: true`、`bypassReason: 'provider skipTest'`，并输出
   `tested`、`bypassed` 数量；不要把它与 TCP 引擎无法测试 UDP 节点的 `skipped` 混用。
 - 每轮测速开始时用结构化日志输出有效配置；同内容写入每个 report 的 `config` 字段，包括请求/实际引擎、URL、超时、并发、IPv6、缓存参数、是否强制和实际 mihomo 路径。不得记录 secret、节点密码等凭据。
-- 缓存按 `{key}_nodp.yaml` 独立判断，元数据写在 `output/tested/.test-cache.json`：
-  每个 key 保存 `at`、请求/实际引擎、`test.url`、`test.timeout`、可选 fingerprint、节点数与可用数。
+- 缓存按 `{key}_nodp.yaml` 独立判断，元数据写在 `outputs/{source}/tested/.test-cache.json`：
+  每个 key 保存 `at`、请求/实际引擎、`test.url`、`test.timeout`、测试配置 hash、可选 fingerprint、节点数与可用数。
 - 命中条件：`updateInterval > 0`、未过期、请求引擎/URL/timeout 一致、tested 与 report 产物存在；
   provider mode 指纹一致；`test.cacheFingerprint: true` 时还要求 `_nodp.yaml` 内容 hash 一致。
 - 只把未命中文件的节点合在一起测一次（去重后 name 全局唯一），临时配置里节点改名为 `p0、p1…`。
@@ -287,13 +318,17 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 ## 6. 产物布局
 
 ```
-./download/
+./downloads/
   fanpx_clash-meta.yaml
   fanpx_clash-meta-2.yaml
   xrayvip_free.txt
-./output/
+./outputs/custom/
   nodp/     fanpx_nodp.yaml, xrayvip_nodp.yaml, .nodp-meta.json
-  tested/   fanpx_tested.yaml, fanpx_tested.report.json, .test-cache.json, ...
+  tested/   fanpx_tested.yaml, fanpx_tested.report.json, .test-cache.json,
+            .manifest.json, .snapshots/...
+  generated/mihomo.yaml
+./outputs/flClashNode/      # 同上，按来源隔离
+./outputs/jiedian/          # 同上，按来源隔离
 ```
 
 ## 7. 对外 API 与 CLI
@@ -308,6 +343,7 @@ import {
 } from 'your-lib';
 
 await run({ config: './config.yaml' });
+await run({ config: './config.yaml', source: 'jiedian' });
 await run({ config: './config.yaml', stage: 'dedupe' });   // 只跑这一阶段：download | dedupe | test
 await run({ config: './config.yaml', from: 'dedupe' });    // 从这一阶段跑到结束
 await run({ config: './config.yaml', force: true });       // 只强制重测 Stage 3
@@ -320,8 +356,8 @@ const proxies = await getRankedGithubProxies('./githubProxy.yaml', {
 ```
 
 ```
-your-lib run [--config ./config.yaml] [--from <stage>] [--no-skip-api-failed] [--group-by region|type] [--engine mihomo|tcp] [--force]
-your-lib download | dedupe | test
+your-lib run [--config ./config.yaml] [--source custom|flClashNode|jiedian] [--from <stage>] [--no-skip-api-failed] [--group-by region|type] [--engine mihomo|tcp] [--force]
+your-lib download | dedupe | test [--source <id>]
 your-lib test --force
 your-lib proxy      # 只输出排序后的 GitHub 代理
 ```
@@ -358,6 +394,10 @@ your-lib proxy      # 只输出排序后的 GitHub 代理
 - 涉及网络和 mihomo 的部分用可注入的 fetch / spawn 做 mock。
 - mihomo 二进制选择要覆盖：Windows/Linux 数组优先、mihomoPath 回退、PATH 回退、去重。
 - mihomo 执行要覆盖：启动失败、`proxy N:` 非法节点剔除重试、启动超时 SIGKILL 与临时目录清理、Stage 3 TCP 降级。
+- 来源要覆盖：`custom` / `flClashNode` / `jiedian`、`jd.yaml` 合法/非法/空数组、输出目录隔离。
+- tested manifest 要覆盖：读写、hash、原子提交、全部缓存命中不刷新 `generatedAt`、取消不覆盖上一版快照。
+- 调度要覆盖：相同 fingerprint 合并、不同 fingerprint 取消旧任务、不同 source 并行、取消状态落盘。
+- 生成器要覆盖：method 1/2 × 三来源 × `useTested`、共享/覆盖主配置、method 2 file provider。
 
 ## 10. 待核对事项
 

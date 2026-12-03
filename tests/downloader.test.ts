@@ -33,6 +33,7 @@ function makeConfig(
     downloadUpdateInterval,
     updateInterval: 0,
     providers,
+    sources: {},
     group: { by: 'provider' },
     test: {
       engine: 'tcp',
@@ -279,7 +280,10 @@ describe('downloadProviders provider mode', () => {
     expect(results[0]?.ok).toBe(true);
     expect(results[0]?.via).not.toBe('cache');
     expect(
-      await readFile(path.join(config.downloadDir, 'unused_unused.yaml'), 'utf8')
+      await readFile(
+        path.join(config.downloadDir, 'unused_unused.yaml'),
+        'utf8'
+      )
     ).toBe('proxies: []\n');
   });
 });

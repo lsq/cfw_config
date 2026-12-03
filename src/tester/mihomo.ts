@@ -16,6 +16,7 @@ export interface MihomoOptions {
   url: string;
   timeout: number;
   concurrency: number;
+  signal?: AbortSignal;
 }
 
 export interface MihomoDeps {
@@ -75,7 +76,8 @@ function startMihomo(
   cfgFile: string,
   port: number,
   secret: string,
-  deps: MihomoDeps
+  deps: MihomoDeps,
+  signal?: AbortSignal
 ): Promise<StartResult> {
   return new Promise((resolve) => {
     const spawnImpl = deps.spawn ?? spawn;
@@ -90,8 +92,18 @@ function startMihomo(
     const finish = (r: StartResult) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       resolve(r);
     };
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish({ ok: false, output: '已取消' });
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
     const onData = (b: Buffer) => {
       output = (output + b.toString()).slice(-20_000);
     };
@@ -144,6 +156,11 @@ export async function testWithMihomo(
   opts: MihomoOptions,
   deps: MihomoDeps = {}
 ): Promise<TestResult[]> {
+  if (opts.signal?.aborted) {
+    const error = new Error('测速任务已取消');
+    error.name = 'AbortError';
+    throw error;
+  }
   const results = new Array<TestResult>(proxies.length);
   let active = proxies.map((p, i) => ({ p, i }));
   if (active.length === 0) return [];
@@ -180,11 +197,18 @@ export async function testWithMihomo(
         cfgFile,
         port,
         secret,
-        deps
+        deps,
+        opts.signal
       );
       if (started.ok) {
         child = started.child;
         break;
+      }
+
+      if (opts.signal?.aborted) {
+        const error = new Error('测速任务已取消');
+        error.name = 'AbortError';
+        throw error;
       }
 
       // mihomo 对非法节点报 "proxy N: ..."（N 是 proxies 列表下标）。剔除该节点后重试。
@@ -213,7 +237,12 @@ export async function testWithMihomo(
           `http://127.0.0.1:${port}/proxies/p${n}/delay?${q}`,
           {
             headers: auth,
-            signal: AbortSignal.timeout(opts.timeout + 3000),
+            signal: opts.signal
+              ? AbortSignal.any([
+                  opts.signal,
+                  AbortSignal.timeout(opts.timeout + 3000),
+                ])
+              : AbortSignal.timeout(opts.timeout + 3000),
           }
         );
         const body = (await res.json().catch(() => ({}))) as {
@@ -228,6 +257,11 @@ export async function testWithMihomo(
         results[i] = { ok: false, error: describeError(e) };
       }
     });
+    if (opts.signal?.aborted) {
+      const error = new Error('测速任务已取消');
+      error.name = 'AbortError';
+      throw error;
+    }
     return results;
   } finally {
     process.removeListener('exit', killOnExit);

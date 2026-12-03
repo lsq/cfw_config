@@ -12,6 +12,11 @@ function addCommon(cmd: Command): Command {
   return cmd
     .option('-c, --config <path>', 'config.yaml 路径', './config.yaml')
     .option(
+      '--source <id>',
+      '节点来源：custom | flClashNode | jiedian',
+      'custom'
+    )
+    .option(
       '--no-skip-api-failed',
       '不跳过 API 标记为失败的 GitHub 代理，让它们也参与本机测速'
     );
@@ -38,6 +43,7 @@ addCommon(program.command('run'))
     const { run } = await import('./pipeline');
     await run({
       config: o.config,
+      source: o.source,
       from: o.from as Stage | undefined,
       groupBy: o.groupBy,
       engine: o.engine,
@@ -62,6 +68,7 @@ for (const stage of ['download', 'dedupe', 'test'] as const) {
     const { run } = await import('./pipeline');
     await run({
       config: o.config,
+      source: o.source,
       stage,
       groupBy: o.groupBy,
       engine: o.engine,

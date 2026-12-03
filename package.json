@@ -10,26 +10,26 @@
   },
   "license": "ISC",
   "keywords": [],
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./lib/index.js",
+  "module": "./lib/index.mjs",
+  "types": "./lib/index.d.ts",
   "exports": {
     ".": {
       "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
+        "types": "./lib/index.d.mts",
+        "default": "./lib/index.mjs"
       },
       "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
       }
     }
   },
   "bin": {
-    "clash-aggregator": "./dist/cli.js"
+    "clash-aggregator": "./lib/cli.mjs"
   },
   "files": [
-    "dist"
+    "lib"
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",

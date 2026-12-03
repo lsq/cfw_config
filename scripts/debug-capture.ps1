@@ -15,12 +15,12 @@
     githubProxy.snapshot.yaml
 
   Runner selection:
-    auto  Prefer dist/cli.mjs, fall back to node_modules\.bin\tsx.cmd.
-    dist  Use node dist/cli.mjs (recommended when tsx cannot start).
+    auto  Prefer lib/cli.mjs, fall back to node_modules\.bin\tsx.cmd.
+    lib   Use node lib/cli.mjs (recommended when tsx cannot start).
     tsx   Use node_modules\.bin\tsx.cmd against src/cli.ts.
     pnpm  Reproduce `pnpm dev` (may hit pnpm/tsx environment problems).
 
-  -Build rebuilds dist before running. In auto mode a stale dist is reported
+  -Build rebuilds lib before running. In auto mode a stale lib is reported
   with a warning so you can decide whether to rebuild.
 
 .EXAMPLE
@@ -44,7 +44,7 @@ param(
   [string]$GithubProxy = '',
   [string]$OutputDataDir = 'outputs',
   [string]$OutDir = '',
-  [ValidateSet('auto', 'tsx', 'dist', 'pnpm')]
+  [ValidateSet('auto', 'tsx', 'lib', 'pnpm')]
   [string]$Runner = 'auto',
   [switch]$Build,
   [switch]$UsePnpm
@@ -80,7 +80,7 @@ $githubProxyPath = if ([string]::IsNullOrWhiteSpace($GithubProxy)) {
 }
 
 $tsx = Join-Path $root 'node_modules\.bin\tsx.cmd'
-$distCli = Join-Path $root 'dist\cli.mjs'
+$libCli = Join-Path $root 'lib\cli.mjs'
 $sourceCli = Join-Path $root 'src\cli.ts'
 $envBackup = @{}
 
@@ -93,17 +93,17 @@ function Resolve-Runner {
     return @{ Kind = 'pnpm'; Command = 'pnpm'; Prefix = @('dev'); Label = 'pnpm dev' }
   }
 
-  if ($Requested -eq 'tsx' -or ($Requested -eq 'auto' -and -not (Test-Path -LiteralPath $distCli))) {
+  if ($Requested -eq 'tsx' -or ($Requested -eq 'auto' -and -not (Test-Path -LiteralPath $libCli))) {
     if (-not (Test-Path -LiteralPath $tsx)) {
       throw "Missing tsx executable: $tsx"
     }
     return @{ Kind = 'tsx'; Command = $tsx; Prefix = @($sourceCli); Label = $tsx }
   }
 
-  if (-not (Test-Path -LiteralPath $distCli)) {
-    throw "Missing built CLI: $distCli. Run with -Build first."
+  if (-not (Test-Path -LiteralPath $libCli)) {
+    throw "Missing built CLI: $libCli. Run with -Build first."
   }
-  return @{ Kind = 'dist'; Command = 'node'; Prefix = @($distCli); Label = 'node dist/cli.mjs' }
+  return @{ Kind = 'lib'; Command = 'node'; Prefix = @($libCli); Label = 'node lib/cli.mjs' }
 }
 
 function New-RunnerArgs {
@@ -178,11 +178,11 @@ function Get-LastExitCode {
 }
 
 function Get-StaleSource {
-  if (-not (Test-Path -LiteralPath $distCli)) { return $null }
+  if (-not (Test-Path -LiteralPath $libCli)) { return $null }
 
-  $distTime = (Get-Item -LiteralPath $distCli).LastWriteTimeUtc
+  $libTime = (Get-Item -LiteralPath $libCli).LastWriteTimeUtc
   return Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter *.ts |
-    Where-Object { $_.LastWriteTimeUtc -gt $distTime } |
+    Where-Object { $_.LastWriteTimeUtc -gt $libTime } |
     Select-Object -First 1
 }
 
@@ -320,10 +320,10 @@ try {
   $runnerCommand = $runnerSpec.Command
   $runnerLabel = $runnerSpec.Label
 
-  if ($runnerSpec.Kind -eq 'dist' -and -not $Build) {
+  if ($runnerSpec.Kind -eq 'lib' -and -not $Build) {
     $stale = Get-StaleSource
     if ($null -ne $stale) {
-      Write-Warning "dist/cli.mjs is older than $($stale.FullName). Use -Build to refresh."
+      Write-Warning "lib/cli.mjs is older than $($stale.FullName). Use -Build to refresh."
     }
   }
 

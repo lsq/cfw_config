@@ -14,6 +14,7 @@ import { writeNodpMeta } from '../src/dedupe/meta';
 import { readProxyFile, writeProxyFile } from '../src/output';
 import { testProxies } from '../src/tester';
 import { testCacheFile, type TestCacheEntry } from '../src/tester/cache';
+import { manifestFile, readTestedManifest } from '../src/tester/manifest';
 import type { MihomoDeps } from '../src/tester/mihomo';
 import type { ClashProxy } from '../src/types';
 import {
@@ -52,6 +53,7 @@ function makeConfig(dir: string, overrides: ConfigOverrides = {}): Config {
         url: ['https://example.com/a.yaml'],
       },
     ],
+    sources: {},
     group: { by: 'provider' },
     test: {
       engine: 'tcp',
@@ -134,15 +136,13 @@ describe('Stage 3 per-file test cache', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    testWithTcp.mockImplementation(
-      async (proxies: readonly ClashProxy[]) => {
-        await gate;
-        return proxies.map((p) => ({
-          ok: true,
-          latency: Number(p.port) || 1,
-        }));
-      }
-    );
+    testWithTcp.mockImplementation(async (proxies: readonly ClashProxy[]) => {
+      await gate;
+      return proxies.map((p) => ({
+        ok: true,
+        latency: Number(p.port) || 1,
+      }));
+    });
 
     const first = testProxies(config);
     const second = testProxies(config);
@@ -217,6 +217,33 @@ describe('Stage 3 per-file test cache', () => {
     expect(second.files[0]?.cacheAgeMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('全部命中缓存时不刷新 manifest 的 generatedAt', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    const before = await readTestedManifest(
+      path.join(config.outputDir, 'tested')
+    );
+    expect(before).not.toBeNull();
+    const rawBefore = await readFile(
+      manifestFile(path.join(config.outputDir, 'tested')),
+      'utf8'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    testWithTcp.mockClear();
+    await testProxies(config);
+
+    expect(testWithTcp).not.toHaveBeenCalled();
+    const rawAfter = await readFile(
+      manifestFile(path.join(config.outputDir, 'tested')),
+      'utf8'
+    );
+    expect(rawAfter).toBe(rawBefore);
+  });
+
   it('force 在间隔内也强制重新测速', async () => {
     const dir = await tempDir();
     const config = makeConfig(dir);
@@ -237,6 +264,19 @@ describe('Stage 3 per-file test cache', () => {
 
     testWithTcp.mockClear();
     await writeNodp(config, 'a', [proxy('a1', 2001)]);
+    const second = await testProxies(config);
+    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    expect(second.files[0]?.cached).toBe(false);
+  });
+
+  it('mihomo 路径等测速配置变化会使文件缓存失效', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    testWithTcp.mockClear();
+    config.test.mihomoPath = '/other/mihomo';
     const second = await testProxies(config);
     expect(testWithTcp).toHaveBeenCalledTimes(1);
     expect(second.files[0]?.cached).toBe(false);
@@ -311,6 +351,45 @@ describe('Stage 3 per-file test cache', () => {
     testWithTcp.mockClear();
     expect((await testProxies(config)).files[0]?.cached).toBe(false);
     expect(testWithTcp).toHaveBeenCalledTimes(1);
+  });
+
+  it('取消测速时不提交新 manifest，保留上一版 tested 快照', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    const testedDir = path.join(config.outputDir, 'tested');
+    const manifestBefore = await readFile(manifestFile(testedDir), 'utf8');
+    const yamlBefore = await readFile(
+      path.join(testedDir, 'a_tested.yaml'),
+      'utf8'
+    );
+
+    testWithTcp.mockClear();
+    await writeNodp(config, 'a', [proxy('a1', 2001)]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    testWithTcp.mockImplementation(async (proxies: readonly ClashProxy[]) => {
+      await gate;
+      return proxies.map((p) => ({ ok: true, latency: Number(p.port) || 1 }));
+    });
+
+    const controller = new AbortController();
+    const running = testProxies(config, { signal: controller.signal });
+    await vi.waitFor(() => expect(testWithTcp).toHaveBeenCalledTimes(1));
+    controller.abort();
+    release();
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(await readFile(manifestFile(testedDir), 'utf8')).toBe(
+      manifestBefore
+    );
+    expect(await readFile(path.join(testedDir, 'a_tested.yaml'), 'utf8')).toBe(
+      yamlBefore
+    );
   });
 
   it('删除 _nodp.yaml 后清理对应 tested 产物和缓存', async () => {
@@ -497,7 +576,9 @@ describe('Stage 3 provider mode', () => {
     const spawn = vi.fn();
 
     const summary = await testProxies(config, {
-      mihomoDeps: { spawn: spawn as unknown as NonNullable<MihomoDeps['spawn']> },
+      mihomoDeps: {
+        spawn: spawn as unknown as NonNullable<MihomoDeps['spawn']>,
+      },
     });
 
     expect(spawn).not.toHaveBeenCalled();
@@ -527,7 +608,10 @@ describe('Stage 3 provider mode', () => {
         },
       ],
     });
-    await writeNodp(config, 'mixed', [proxy('normal', 1001), proxy('unused', 1002)]);
+    await writeNodp(config, 'mixed', [
+      proxy('normal', 1001),
+      proxy('unused', 1002),
+    ]);
     await writeMeta(config, 'mixed', { normal: 'normal', unused: 'unused' });
 
     const summary = await testProxies(config);

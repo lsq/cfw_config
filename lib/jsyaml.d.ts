@@ -1,0 +1,1 @@
+export declare function parseJsYaml(yamlText: string): any;

@@ -25,7 +25,16 @@ export { dedupeProxies, dedupeKey } from './dedupe';
 
 export { groupProxies } from './grouper';
 
+export {
+  DEFAULT_SOURCE_ID,
+  loadProvidersFile,
+  resolveProviderSource,
+} from './sources';
+export type { ResolvedSource } from './sources';
+
 export { testProxies } from './tester';
+export { cancelSourceTest, runSourceTest } from './tester/coordinator';
+export type { TestRunState, TestRunStatus } from './tester/coordinator';
 export type {
   TestOptions,
   TestSummary,

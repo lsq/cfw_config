@@ -3,8 +3,22 @@ templateset: 1 # 采用模板策略时，采用哪个模板, 可以是字符串�
 githubProxyConfig: ./githubProxy.yaml
 downloadDir: ./downloads
 outputDir: ./outputs
-downloadUpdateInterval: 3600000 # providers 下载文件在 10 分钟内复用；0 表示每次重新下载
+downloadUpdateInterval: 3600000 # providers 下载文件在 60 分钟内复用；0 表示每次重新下载
 updateInterval: 600000 # Stage 3 节点测速结果在 10 分钟内复用；0 表示每次都测
+
+sources:
+  custom:
+    type: config
+    useTested: false
+  flClashNode:
+    type: flclash
+    generator: genFlclashNode
+    useTested: false
+  jiedian:
+    type: file
+    providersFile: ./jd.yaml
+    useTested: false
+    testBeforeGenerate: false
 
 group:
   by: provider              # provider（默认） | region | type

@@ -212,6 +212,7 @@ describe('testProxies mihomo fallback', () => {
           url: ['https://example.com/a.yaml'],
         },
       ],
+      sources: {},
       group: { by: 'provider' },
       test: {
         engine: 'mihomo',

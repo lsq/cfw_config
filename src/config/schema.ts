@@ -27,18 +27,61 @@ export const ProviderSchema = z.object({
   type: z.enum(['yaml', 'base64']),
   url: urlList,
   mode: ProviderModeSchema,
+  /** method 1 的主配置来源；可被 sources.<id>.mainConfig 覆盖 */
+  main: z.boolean().optional(),
 });
+
+export const ProviderListSchema = z
+  .array(ProviderSchema)
+  .min(1)
+  .superRefine((providers, ctx) => {
+    const seen = new Set<string>();
+    providers.forEach((provider, index) => {
+      if (seen.has(provider.name)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'name'],
+          message: `provider name 重复: ${provider.name}`,
+        });
+      }
+      seen.add(provider.name);
+    });
+  });
+
+export const SourceSchema = z
+  .object({
+    type: z.enum(['config', 'flclash', 'file']),
+    useTested: z.boolean().default(false),
+    testBeforeGenerate: z.boolean().default(false),
+    method: z.union([z.literal(1), z.literal(2)]).optional(),
+    templateset: z
+      .union([z.string().min(1), z.number().int().positive()])
+      .optional(),
+    mainConfig: z.string().min(1).optional(),
+    providersFile: z.string().min(1).optional(),
+  })
+  .superRefine((source, ctx) => {
+    if (source.type === 'file' && !source.providersFile) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['providersFile'],
+        message: 'type: file 时必须配置 providersFile',
+      });
+    }
+  });
 
 export const ConfigSchema = z
   .object({
     githubProxyConfig: z.string().default('./githubProxy.yaml'),
-    downloadDir: z.string().default('./download'),
-    outputDir: z.string().default('./output'),
+    downloadDir: z.string().default('./downloads'),
+    outputDir: z.string().default('./outputs'),
     /** provider 下载文件的复用时间（毫秒）；0 表示每次都重新下载 */
     downloadUpdateInterval: z.number().int().nonnegative().default(0),
     /** Stage 3 节点测速结果复用时间（毫秒）；0 表示每次都重新测速 */
     updateInterval: z.number().int().nonnegative().default(0),
-    providers: z.array(ProviderSchema).min(1),
+    providers: ProviderListSchema,
+    /** CFW 来源配置；custom / flClashNode / jiedian 等 */
+    sources: z.record(SourceSchema).default({}),
     group: z
       .object({
         by: z.enum(['provider', 'region', 'type']).default('provider'),
@@ -60,22 +103,33 @@ export const ConfigSchema = z
       .default({}),
   })
   .superRefine((cfg, ctx) => {
-    const seen = new Set<string>();
-    cfg.providers.forEach((p, i) => {
-      if (seen.has(p.name)) {
+    for (const [sourceId, source] of Object.entries(cfg.sources)) {
+      if (
+        sourceId === '.' ||
+        sourceId === '..' ||
+        !/^[A-Za-z0-9._-]+$/.test(sourceId)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['providers', i, 'name'],
-          message: `provider name 重复: ${p.name}`,
+          path: ['sources', sourceId],
+          message: `source id 只能包含字母、数字、点、下划线、短横线: ${sourceId}`,
         });
       }
-      seen.add(p.name);
-    });
+      if (source.type === 'config' && cfg.providers.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['sources', sourceId],
+          message: 'type: config 的 source 需要 config.yaml.providers 非空',
+        });
+      }
+    }
   });
 
 export type Config = z.infer<typeof ConfigSchema>;
 export type Provider = Config['providers'][number];
 export type ProviderMode = Provider['mode'];
+export type Source = Config['sources'][string];
+export type SourceType = Source['type'];
 export type GroupBy = Config['group']['by'];
 
 /* ───────────── githubProxy.yaml ───────────── */

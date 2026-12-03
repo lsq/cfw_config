@@ -1,5 +1,6 @@
 const fs = require('node:fs').promises;
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const axios = require('axios');
 const yaml = require('js-yaml');
 const { merge } = require('lodash');
@@ -12,6 +13,13 @@ const {
 const { getFastestProxy } = require('./githubProxy');
 const { linkToClash } = require('./lib/converter');
 const { getFlclashNode, genFlclashNode } = require('./lib/fetchFlclashnode');
+const {
+  resolveMihomoSource,
+  readTestedSnapshot,
+  isSnapshotFresh,
+  providersHash,
+  testConfigHash,
+} = require('./mihomo-sources.cjs');
 
 const newline = /\r?\n/;
 const trimText = /机场推荐：/;
@@ -215,6 +223,13 @@ function renderProxyProvider(name, config, template) {
   } else if (config.type === 'file' && template.providersAnchorFile) {
     lines.push(`    <<: *${template.providersAnchorFile}`);
   }
+  if (
+    config.type &&
+    !(config.type === 'http' && template.providersAnchorUrl) &&
+    !(config.type === 'file' && template.providersAnchorFile)
+  ) {
+    lines.push(`    type: ${config.type}`);
+  }
   if (template.interval) {
     lines.push(`    interval: ${template.interval}`);
   }
@@ -287,6 +302,7 @@ async function _downloadFileImpl(url, filename, useCache = false) {
   try {
     const res = await axios.get(url, { responseType: 'text' });
     const rawContent = res.data;
+    await fs.mkdir(path.dirname(filename), { recursive: true });
     await fs.writeFile(filename, rawContent, { encoding: 'utf8' });
     return rawContent;
   } catch (err) {
@@ -476,19 +492,31 @@ function toYamlPolicy(inputs, dnsServers) {
 // Method 1: 修复策略
 // ======================
 
-async function processProvidersForMethod1(providers) {
+async function processProvidersForMethod1(providers, options = {}) {
   const tasks = [];
+  const downloadDir = options.downloadDir || path.join(__dirname, 'downloads');
 
   for (const provider of providers) {
+    if (options.onlyMain && !provider.main) continue;
     for (const [index, url] of provider.url.entries()) {
+      if (!provider.main && options.skipNodeProviders) continue;
       tasks.push(
         (async () => {
-          const remoteFilename = path.basename(url);
+          const remoteFilename = path.basename(url.split(/[?#]/)[0]);
           const localFilename = `${provider.name}_${remoteFilename}`;
           const rawContent = await downloadFile(
             url,
-            `./downloads/${localFilename}`
+            path.join(downloadDir, localFilename)
           );
+          if (!rawContent) {
+            console.warn(`⚠️ Provider [${provider.name}] 下载失败: ${url}`);
+            return {
+              isMain: false,
+              proxies: [],
+              mainConfig: null,
+              name: `${provider.name}|${index}`,
+            };
+          }
 
           if (provider.main) {
             // 主配置：返回完整配置
@@ -557,9 +585,73 @@ async function processProvidersForMethod1(providers) {
   return { mainConfig, allProxyGroup };
 }
 
-async function methodOne(config) {
+function sanitizeFileName(value) {
+  return String(value).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+}
+
+function testedGroupsFromSnapshot(snapshot, config, source) {
+  const providers = source?.providers || config.providers || [];
+  const providerInfo = new Map(
+    providers.map((provider, index) => [
+      sanitizeFileName(provider.name),
+      { index, mode: provider.mode || 'normal', name: provider.name },
+    ])
+  );
+  const groupBy = config.group?.by || 'provider';
+  let files = [...snapshot.files];
+  if (groupBy === 'provider') {
+    files = files.filter((file) => {
+      const info = providerInfo.get(file.key);
+      return Boolean(info && info.mode !== 'unused');
+    });
+    files.sort((a, b) => {
+      const ai = providerInfo.get(a.key)?.index ?? Number.MAX_SAFE_INTEGER;
+      const bi = providerInfo.get(b.key)?.index ?? Number.MAX_SAFE_INTEGER;
+      return ai - bi || a.key.localeCompare(b.key);
+    });
+  } else {
+    files.sort((a, b) => a.key.localeCompare(b.key));
+  }
+
+  return files.map((file) => ({
+    name: file.key,
+    proxies: file.proxies.map((proxy) => ({
+      ...proxy,
+      name: `${file.key}|${proxy.name}`,
+    })),
+  }));
+}
+
+function uniqueProviderGroups(groups, mainConfig) {
+  const used = new Set(
+    (mainConfig['proxy-groups'] || []).map((group) => group.name)
+  );
+  return groups.map((group) => {
+    const base = group.name;
+    let name = base;
+    for (let n = 2; used.has(name); n += 1) name = `${base}-${n}`;
+    used.add(name);
+    return { ...group, name };
+  });
+}
+
+async function methodOne(config, context = {}) {
+  const useTested = Boolean(context.useTested);
+  const mainProviders = context.mainConfig
+    ? []
+    : context.sharedMainProviders?.length > 0
+      ? context.sharedMainProviders
+      : config.providers.filter((provider) => provider.main);
+  const nodeProviders = config.providers.filter((provider) => !provider.main);
+  const providersToRead = [
+    ...mainProviders,
+    ...(useTested ? [] : nodeProviders),
+  ];
   const [providerResult, fileNameProxies, fileYamlProxies] = await Promise.all([
-    processProvidersForMethod1(config.providers),
+    processProvidersForMethod1(providersToRead, {
+      skipNodeProviders: useTested,
+      downloadDir: context.downloadDir,
+    }),
     processLocalFiles(config.fileName || [], (content) =>
       linkToConfig(content)
     ),
@@ -574,20 +666,42 @@ async function methodOne(config) {
     }),
   ]);
 
-  const { mainConfig, allProxyGroup } = providerResult;
-  if (!mainConfig) {
-    throw new Error('未找到 main: true 的主配置文件');
+  const { mainConfig: downloadedMainConfig, allProxyGroup } = providerResult;
+  let mainConfig = downloadedMainConfig;
+  if (context.mainConfig) {
+    try {
+      mainConfig = yaml.load(await fs.readFile(context.mainConfig, 'utf8'));
+    } catch (e) {
+      throw new Error(
+        `读取 method 1 主配置失败 ${context.mainConfig}: ${e.message}`
+      );
+    }
   }
+  if (!mainConfig) {
+    throw new Error(
+      '未找到 method 1 主配置：请配置 providers[].main: true 或 sources.<id>.mainConfig'
+    );
+  }
+  const providerGroups = uniqueProviderGroups(
+    useTested && context.testedSnapshot
+      ? testedGroupsFromSnapshot(
+          context.testedSnapshot,
+          config,
+          context.source
+        )
+      : allProxyGroup,
+    mainConfig
+  );
 
   // 合并所有 proxies
   mainConfig.proxies = [
     ...(mainConfig.proxies || []),
-    ...allProxyGroup.map((itm) => itm.proxies).flat(),
+    ...providerGroups.map((itm) => itm.proxies).flat(),
     ...fileNameProxies.map((itm) => itm.proxies).flat(),
     ...fileYamlProxies.map((itm) => itm.proxies).flat(),
   ];
   checkDuplicateProxies(mainConfig.proxies);
-  const providersStrategy = config?.['groups-strategy'].providers || {
+  const providersStrategy = config?.['groups-strategy']?.providers || {
     type: 'load-balance',
     interval: 300,
     lazy: true,
@@ -596,7 +710,7 @@ async function methodOne(config) {
 
   mainConfig['proxy-groups'] = [
     ...(mainConfig['proxy-groups'] || []),
-    ...allProxyGroup.map((itm) => ({
+    ...providerGroups.map((itm) => ({
       name: itm.name,
       ...providersStrategy,
       proxies: itm.proxies.map((i) => i.name),
@@ -613,11 +727,15 @@ async function methodOne(config) {
     })),
   ];
 
-  mainConfig['proxy-groups'][0].proxies.push(
-    ...allProxyGroup.map((itm) => itm.name),
-    ...fileNameProxies.map((itm) => itm.name),
-    ...fileYamlProxies.map((itm) => itm.name)
-  );
+  const firstGroup = mainConfig['proxy-groups'][0];
+  if (firstGroup) {
+    firstGroup.proxies = [
+      ...(firstGroup.proxies || []),
+      ...providerGroups.map((itm) => itm.name),
+      ...fileNameProxies.map((itm) => itm.name),
+      ...fileYamlProxies.map((itm) => itm.name),
+    ];
+  }
 
   // 应用 fix.base
   if (config.fix?.base) {
@@ -695,23 +813,55 @@ async function processProvidersForMethod2(providers) {
   return proxyProviders;
 }
 
-async function methodTwo(config, mihomoCfg, defaultConfig = true) {
-  let useProvider;
-  if (defaultConfig) {
-    useProvider = config.providers;
-  } else {
-    // 获取flclashnode
-    const genUrls = await genFlclashNode();
-    useProvider = genUrls.length > 0 ? genUrls : await getFlclashNode;
+async function syncTestedFiles(snapshot, targetDir) {
+  const parent = path.dirname(targetDir);
+  const suffix = `${process.pid}-${Date.now()}`;
+  const staging = path.join(parent, `.tested-${suffix}.tmp`);
+  const backup = path.join(parent, `.tested-${suffix}.bak`);
+  await fs.mkdir(staging, { recursive: true });
+  try {
+    for (const file of snapshot.files) {
+      await fs.copyFile(
+        file.yamlPath,
+        path.join(staging, path.basename(file.yaml))
+      );
+    }
+    let hadOld = false;
+    try {
+      await fs.rename(targetDir, backup);
+      hadOld = true;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    try {
+      await fs.rename(staging, targetDir);
+    } catch (e) {
+      if (hadOld) await fs.rename(backup, targetDir).catch(() => undefined);
+      throw e;
+    }
+    if (hadOld) await fs.rm(backup, { recursive: true, force: true });
+  } catch (e) {
+    await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw e;
   }
-  // 1. 处理 providers（下载并保存到 proxy_providers/）
-  const proxyProvidersFromRemote = await processProvidersForMethod2([
-    // ...flclashProxies,
-    // ...config.providers,
-    ...useProvider,
-  ]);
+}
 
-  // 2. 获取模板
+function testedFileProviders(snapshot) {
+  return Object.fromEntries(
+    snapshot.files.map((file) => [
+      file.key,
+      {
+        type: 'file',
+        path: `tested/${path.basename(file.yaml)}`,
+      },
+    ])
+  );
+}
+
+async function methodTwo(config, mihomoCfg, defaultConfig = true, context = {}) {
+  const useTested = Boolean(context.useTested);
+
+  // 1. 获取模板
   let template;
   if (typeof config.templateset === 'number') {
     template = config.templates[config.templateset - 1];
@@ -720,7 +870,7 @@ async function methodTwo(config, mihomoCfg, defaultConfig = true) {
   }
   if (!template) throw new Error('模板未找到');
 
-  // 切换github 最快代理
+  // 2. 切换github 最快代理
   const proxyResult = await getFastestProxy();
   const mostFastProxy = proxyResult.success ? proxyResult.source : defaultProxy;
   // 下载模板为主配置
@@ -738,8 +888,20 @@ async function methodTwo(config, mihomoCfg, defaultConfig = true) {
   if (!res) throw new Error(`主配置未下载成功!`);
 
   // 3. 构建 proxy-providers
+  let proxyProviders;
+  if (useTested) {
+    if (!context.testedSnapshot) throw new Error('缺少 tested 结果');
+    const providersDir = template.providersDir || 'proxy_providers';
+    const mihomoCfgHome = path.dirname(path.resolve(mihomoCfg));
+    const targetDir = path.join(mihomoCfgHome, providersDir, 'tested');
+    await syncTestedFiles(context.testedSnapshot, targetDir);
+    proxyProviders = testedFileProviders(context.testedSnapshot);
+  } else {
+    proxyProviders = await processProvidersForMethod2(config.providers);
+  }
+
   let yamlStr = 'proxy-providers:\n';
-  for (const [name, cfg] of Object.entries(proxyProvidersFromRemote)) {
+  for (const [name, cfg] of Object.entries(proxyProviders)) {
     yamlStr += `${renderProxyProvider(name, cfg, template)}\n`;
   }
 
@@ -848,41 +1010,200 @@ async function methodTwo(config, mihomoCfg, defaultConfig = true) {
 // 主入口
 // ======================
 
+let pipelineImport;
+
+async function loadPipeline() {
+  const entry = path.join(__dirname, 'lib', 'index.mjs');
+  try {
+    await fs.access(entry);
+  } catch {
+    throw new Error(
+      `testBeforeGenerate 需要先构建库入口: ${entry} 不存在，请运行 pnpm build`
+    );
+  }
+  if (!pipelineImport) {
+    pipelineImport = import(pathToFileURL(entry).href).catch((error) => {
+      pipelineImport = undefined;
+      throw error;
+    });
+  }
+  return pipelineImport;
+}
+
+async function runTestForSource(resolved, configPath, options) {
+  if (typeof options.testRunner === 'function') {
+    await options.testRunner(resolved);
+    return;
+  }
+  const runOptions = {
+    config: configPath,
+    source: resolved.id,
+    ...(options.force ? { force: true } : {}),
+    ...(options.engine ? { engine: options.engine } : {}),
+    ...(options.groupBy ? { groupBy: options.groupBy } : {}),
+    ...(options.skipApiFailed !== undefined
+      ? { skipApiFailed: options.skipApiFailed }
+      : {}),
+  };
+  let summary;
+  if (typeof options.pipelineRunner === 'function') {
+    summary = await options.pipelineRunner(runOptions);
+  } else {
+    const pipeline = await loadPipeline();
+    if (typeof pipeline.run !== 'function') {
+      throw new Error(
+        'lib/index.mjs 未导出 run()，无法执行 testBeforeGenerate'
+      );
+    }
+    summary = await pipeline.run(runOptions);
+  }
+  const files = summary && summary.test ? summary.test.files.length : 0;
+  console.log(
+    `[mihomo] source=${resolved.id} 同进程测速完成，tested 文件 ${files} 个`
+  );
+}
+
+async function ensureTestedSnapshot(resolved, config, configPath, options) {
+  const expected = {
+    source: resolved.id,
+    providersHash: providersHash(resolved.providers),
+    testHash: testConfigHash(config, resolved.configDir),
+  };
+  const updateInterval = config.updateInterval ?? 0;
+  let snapshot = await readTestedSnapshot(resolved.testedDir);
+  if (isSnapshotFresh(snapshot, expected, updateInterval)) {
+    console.log(`[mihomo] source=${resolved.id} 复用 tested 快照`);
+    return snapshot;
+  }
+
+  console.log(`[mihomo] source=${resolved.id} tested 缺失或已过期，先运行测速`);
+  await runTestForSource(resolved, configPath, options);
+  snapshot = await readTestedSnapshot(resolved.testedDir);
+  if (!snapshot) {
+    throw new Error(`source ${resolved.id} 测速后仍未生成 tested manifest`);
+  }
+  if (snapshot.manifest.source !== expected.source) {
+    throw new Error(
+      `source ${resolved.id} 测速后 manifest 来源不匹配: ${snapshot.manifest.source}`
+    );
+  }
+  if (snapshot.files.length === 0) {
+    throw new Error(`source ${resolved.id} 测速后 tested 结果为空`);
+  }
+  return snapshot;
+}
+
 async function genClashCfg(options = {}) {
-  const isUsingDefault = !options.miCfg;
   const useDefaultConfig = options.useDefConfig ?? true;
   const miCfg = options.miCfg ?? mihomoCfg;
   try {
-    const configFile = await fs.readFile(
-      path.join(__dirname, 'config.yaml'),
-      'utf8'
+    const configPath = path.resolve(
+      options.configPath ?? path.join(__dirname, 'config.yaml')
     );
+    const configFile = await fs.readFile(configPath, 'utf8');
     const config = yaml.load(configFile);
+    const sourceId = options.source ?? 'custom';
+    const source = await resolveMihomoSource({
+      config,
+      configPath,
+      sourceId,
+      genFlclashNode,
+    });
+    const useTested = options.useTested ?? source.useTested;
+    const testBeforeGenerate =
+      options.testBeforeGenerate ?? source.testBeforeGenerate;
+    const method = options.method ?? source.setting.method ?? config.method;
+    const templateset =
+      options.templateset ?? source.setting.templateset ?? config.templateset;
+    const effectiveConfig = {
+      ...config,
+      method,
+      templateset,
+      providers: source.providers,
+    };
+
+    let testedSnapshot = null;
+    if (useTested) {
+      testedSnapshot = testBeforeGenerate
+        ? await ensureTestedSnapshot(
+            source,
+            effectiveConfig,
+            configPath,
+            options
+          )
+        : await readTestedSnapshot(source.testedDir);
+      if (!testedSnapshot) {
+        throw new Error(
+          `source ${sourceId} 没有 tested 结果，请先运行：` +
+            `pnpm dev test --source ${sourceId} --config ${configPath}`
+        );
+      }
+      if (testedSnapshot.manifest.source !== sourceId) {
+        throw new Error(
+          `tested manifest 来源不匹配: ${testedSnapshot.manifest.source} != ${sourceId}`
+        );
+      }
+      if (testedSnapshot.files.length === 0) {
+        throw new Error(
+          `source ${sourceId} 的 tested 结果为空，请检查测速或重新运行 test`
+        );
+      }
+    } else if (testBeforeGenerate) {
+      console.warn(
+        `[mihomo] useTested=false，忽略 testBeforeGenerate（source=${sourceId}）`
+      );
+    }
+    console.log(
+      `[mihomo] source=${sourceId} useTested=${useTested} ` +
+        `providers=${source.providers.length} output=${source.outputDir}`
+    );
+    const context = {
+      source,
+      useTested,
+      testedSnapshot,
+      sharedMainProviders: (config.providers || []).filter(
+        (provider) => provider.main
+      ),
+      mainConfig: source.mainConfig,
+      downloadDir: source.downloadDir,
+      configPath,
+      options,
+    };
     let generatedConfig;
 
-    if (config.method === 1) {
+    if (method === 1) {
       console.log('🚀 执行方案一：修复策略');
-      generatedConfig = await methodOne(config);
-    } else if (config.method === 2) {
+      generatedConfig = await methodOne(effectiveConfig, context);
+    } else if (method === 2) {
       console.log('🚀 执行方案二：模板策略');
-      generatedConfig = await methodTwo(config, miCfg, useDefaultConfig);
+      generatedConfig = await methodTwo(
+        effectiveConfig,
+        miCfg,
+        useDefaultConfig,
+        context
+      );
     } else {
       throw new Error('method 必须为 1 或 2');
     }
 
     // 5. 保存最终配置
-    let outputPath;
-    outputPath = miCfg;
-    if (isUsingDefault && process.platform === 'win32') {
-      outputPath = path.join(
-        __dirname,
-        useDefaultConfig ? 't_modified.yaml' : 't_modified_fl.yaml'
-      );
-    }
     if (!generatedConfig) {
       throw new Error(`generatedConfig: ${generatedConfig}`);
     }
-    await fs.writeFile(outputPath, generatedConfig);
+    const sourceOutput = path.join(
+      source.outputDir,
+      'generated',
+      'mihomo.yaml'
+    );
+    await fs.mkdir(path.dirname(sourceOutput), { recursive: true });
+    await fs.writeFile(sourceOutput, generatedConfig);
+    const outputPath = options.miCfg
+      ? path.resolve(options.miCfg)
+      : sourceOutput;
+    if (path.resolve(outputPath) !== path.resolve(sourceOutput)) {
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await fs.writeFile(outputPath, generatedConfig);
+    }
     // if (require('node:process').platform !== 'win32') await reloadConfig();
     return generatedConfig;
   } catch (error) {

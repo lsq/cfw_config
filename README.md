@@ -21,6 +21,7 @@ zod 需要 v3（`^3.23`），schema 里依赖 v3 的 `.default({})` 语义。
 
 ```bash
 pnpm dev run                      # 完整流水线：download → dedupe → test
+pnpm dev run --source jiedian     # 指定来源：custom | flClashNode | jiedian
 pnpm dev run --from dedupe        # 从某阶段开始
 pnpm dev download | dedupe | test # 只运行单个阶段
 pnpm dev dedupe --group-by region # provider（默认）| region | type
@@ -32,6 +33,33 @@ pnpm dev run --no-skip-api-failed # 不跳过 API 标记失败的代理
 ```
 
 配置文件里的相对路径按**配置文件所在目录**解析。
+
+## 多来源
+
+`config.yaml.sources` 配置三个 CFW profile 来源：
+
+```yaml
+sources:
+  custom:
+    type: config              # config.yaml 的 providers 数组
+    useTested: false
+  flClashNode:
+    type: flclash             # genFlclashNode()
+    useTested: false
+  jiedian:
+    type: file
+    providersFile: ./jd.yaml  # 与 providers 数组相同格式
+    useTested: false
+    testBeforeGenerate: false
+```
+
+- `useTested: true` 时 method 1/2 使用该来源的 tested 结果。
+- `testBeforeGenerate: true` 只在 `useTested: true` 时生效，会先确保 download → dedupe → test 已执行。
+  它在当前进程动态导入 `lib/index.mjs` 并调用 `run()`，因此与 CFW 配置生成共享测速 single-flight 和取消状态；
+  使用前需先构建。
+- `downloads/` 三个来源共用；`outputs/{source}/nodp`、`outputs/{source}/tested`、`outputs/{source}/generated` 按来源隔离。
+- 未指定 `--source` 时使用 `custom`。
+- `parse.js` 中的 `custom` / `flClashNode` / `jiedian` profile 会路由到同名来源。
 
 `pnpm dev proxy` 的本地测速会给 `latencyTest.target` 追加 `?t=<毫秒时间戳>`（同一轮所有代理共用一个值），
 避免代理或 CDN 缓存影响测速结果。
@@ -51,7 +79,7 @@ pnpm dev run --no-skip-api-failed # 不跳过 API 标记失败的代理
 
 重复节点仍按 `providers` 配置顺序保留先出现者；`skipTest` 与 `normal` 重复时也遵循该规则。
 混合分组文件会先输出测速成功节点（按延迟升序），再按原顺序追加 `skipTest` 节点。
-Stage 2 会写入 `output/nodp/.nodp-meta.json` 记录节点来源，Stage 3 依赖它识别 `skipTest`；
+Stage 2 会写入 `outputs/{source}/nodp/.nodp-meta.json` 记录节点来源，Stage 3 依赖它识别 `skipTest`；
 切换分组方式或手工修改 nodp 文件后请重新运行 `dedupe`。
 
 `githubProxy.yaml` 的 `updateInterval`（毫秒）同时控制 JSON/ts 源结果和代理测速结果；命中时直接复用，
@@ -61,10 +89,16 @@ Stage 2 会写入 `output/nodp/.nodp-meta.json` 记录节点来源，Stage 3 依
 产物：
 
 ```
-download/    {provider}_{远程文件名}
-output/nodp/    {key}_nodp.yaml、.nodp-meta.json
-output/tested/  {key}_tested.yaml、{key}_tested.report.json、.test-cache.json
+downloads/                         # 所有来源共用
+outputs/{source}/nodp/             # {key}_nodp.yaml、.nodp-meta.json
+outputs/{source}/tested/           # {key}_tested.yaml、report、.test-cache.json
+                                   # .manifest.json、.snapshots/
+outputs/{source}/generated/        # mihomo.yaml
+outputs/{source}/.test-status.json # running/succeeded/failed/canceled
 ```
+
+tested 结果先写入本次独立的 `.snapshots/{epoch}-{time}/`，全部文件完成后最后原子提交 `.manifest.json`。
+取消或失败不会提交新 manifest，也不会覆盖上一版完整快照；生成器只读取已提交 manifest。
 
 测速引擎：默认 mihomo（需自行安装）。内核按以下顺序选择：
 
@@ -93,6 +127,7 @@ hysteria / hysteria2 / tuic / wireguard，这类节点不会出现在 `tested` �
 `config` 字段，便于之后核对引擎、URL、超时、并发、IPv6 和缓存参数。日志不包含节点凭据或 controller secret。
 同一 Node 进程内，相同输出目录、测速配置和 `_nodp.yaml` 输入的并发 `test` 调用会复用同一次执行；
 该复用不跨进程，也不替代测速缓存。
+同一来源相同 fingerprint 的并发请求合并；不同 fingerprint 会取消旧任务而不排队；不同来源并行。
 
 ## 作为库使用
 
@@ -100,6 +135,7 @@ hysteria / hysteria2 / tuic / wireguard，这类节点不会出现在 `tested` �
 import { run, getRankedGithubProxies } from 'clash-aggregator';
 
 await run({ config: './config.yaml' });
+await run({ config: './config.yaml', source: 'jiedian' });
 await run({ config: './config.yaml', stage: 'dedupe', groupBy: 'region' });
 await run({ config: './config.yaml', stage: 'test', force: true });
 const proxies = await getRankedGithubProxies('./githubProxy.yaml', { skipApiFailed: false });
@@ -110,11 +146,12 @@ const proxies = await getRankedGithubProxies('./githubProxy.yaml', { skipApiFail
 ```bash
 pnpm test        # vitest
 pnpm typecheck
-pnpm build       # tsdown → dist/（ESM + CJS + d.ts）
+pnpm build       # tsdown → lib/（ESM + CJS + d.ts）
 ```
 
-`pnpm build` 还会把 `src/utils/*.ts` 编译到 `lib/`（CJS + d.ts），供旧的
-`lib/*.js` 路径继续使用。`lib/package.json` 由构建自动生成，声明该目录为 commonjs。
+`pnpm build` 会把库入口、CLI 和 `src/utils/*.ts` 全部编译到 `lib/`；ESM 使用 `.mjs`/`.d.mts`，
+CJS 使用 `.js`/`.d.ts`。`lib/package.json` 由构建自动生成，声明该目录为 commonjs，
+旧的 `require('./lib/xxx')` 路径继续可用。
 
 Windows 上使用 MSYS2/UCRT64 的 Node 时，`test` 和 `build` 脚本会自动设置
 `NAPI_RS_NATIVE_LIBRARY_PATH`，指向 rolldown 的 MSVC 原生绑定；标准 Windows Node、

@@ -10,11 +10,11 @@
 在仓库根目录执行：
 
 ```powershell
-# 先构建 dist，再采集 dedupe + proxy
+# 先构建 lib，再采集 dedupe + proxy
 pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action all -Build
 
-# 只采集 proxy，使用已构建的 dist
-pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action proxy -Runner dist
+# 只采集 proxy，使用已构建的 lib
+pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action proxy -Runner lib
 
 # 只采集 dedupe，并按 region 分组
 pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action dedupe -GroupBy region
@@ -35,18 +35,18 @@ pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action all -Runner pnpm
 | `-GithubProxy` | 默认空 | 传给 `proxy --github-proxy`，同时用于 githubProxy 快照 |
 | `-OutputDataDir` | 默认 `output` | dedupe 前后复制的数据目录，读取其中的 `nodp/` |
 | `-OutDir` | 默认 `debug-output` | 采集结果根目录；实际写入其下的时间戳子目录 |
-| `-Runner` | `auto`、`tsx`、`dist`、`pnpm`；默认 `auto` | 选择 CLI 启动方式 |
+| `-Runner` | `auto`、`tsx`、`lib`、`pnpm`；默认 `auto` | 选择 CLI 启动方式 |
 | `-Build` | 开关 | 运行前先执行构建，并保存 `build.log` |
 | `-UsePnpm` | 开关 | 等价于 `-Runner pnpm` |
 
 ### Runner 选择
 
-- `auto`：`dist/cli.mjs` 存在时用 `node dist/cli.mjs`，否则用 `node_modules\.bin\tsx.cmd src/cli.ts`。
-- `dist`：强制使用 `node dist/cli.mjs`，要求先构建。
+- `auto`：`lib/cli.mjs` 存在时用 `node lib/cli.mjs`，否则用 `node_modules\.bin\tsx.cmd src/cli.ts`。
+- `lib`：强制使用 `node lib/cli.mjs`，要求先构建。
 - `tsx`：强制使用 `tsx` 直接运行 `src/cli.ts`。
 - `pnpm`：执行 `pnpm dev`，用于复现 pnpm 环境问题。
 
-使用 `dist` 且未加 `-Build` 时，如果 `src/**/*.ts` 比 `dist/cli.mjs` 新，会输出 stale 警告。
+使用 `lib` 且未加 `-Build` 时，如果 `src/**/*.ts` 比 `lib/cli.mjs` 新，会输出 stale 警告。
 
 ## 产物
 
@@ -87,7 +87,7 @@ debug-output/yyyyMMdd-HHmmss/
 $env:NODE_OPTIONS = "--import=$((Resolve-Path .\scripts\debug-fetch-log.mjs).Path)"
 $env:DEBUG_FETCH_LOG = ".\proxy-requests.jsonl"
 $env:DEBUG_FETCH_SUMMARY = ".\proxy-requests.summary.json"
-node .\dist\cli.mjs proxy --json
+node .\lib\cli.mjs proxy --json
 ```
 
 注意：该追踪只覆盖当前 Node 进程内的 `fetch` 请求；mihomo 内核自身的请求不会记录，
@@ -108,7 +108,7 @@ Stage 3 节点测速也不会出现在 `proxy-requests.jsonl` 中。
 
 ```powershell
 # 验证构建后的 CLI，并采集完整现场
-pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action all -Runner dist -Build
+pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action all -Runner lib -Build
 
 # 指定其他配置和代理配置
 pwsh -NoProfile -File .\scripts\debug-capture.ps1 `

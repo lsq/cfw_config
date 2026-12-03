@@ -8,29 +8,26 @@ const utilsEntry = Object.fromEntries(
     .map((file) => [file.slice(0, -3), `src/utils/${file}`]),
 );
 
-export default defineConfig([
-  {
-    name: 'dist',
-    entry: ['src/index.ts', 'src/cli.ts'],
-    format: ['esm', 'cjs'],
-    dts: true,
-    clean: true,
-    platform: 'node',
-    target: 'node24',
+export default defineConfig({
+  name: 'lib',
+  entry: {
+    index: 'src/index.ts',
+    cli: 'src/cli.ts',
+    ...utilsEntry,
   },
-  {
-    name: 'lib',
-    entry: utilsEntry,
-    outDir: 'lib',
-    format: ['cjs'],
-    dts: false,
-    sourcemap: false,
-    clean: true,
-    platform: 'node',
-    target: 'node24',
-    outExtensions: () => ({ js: '.js', dts: '.d.ts' }),
-    onSuccess: async () => {
-      await writeFile('lib/package.json', '{\n  "type": "commonjs"\n}\n');
-    },
+  outDir: 'lib',
+  format: ['esm', 'cjs'],
+  dts: true,
+  sourcemap: false,
+  clean: true,
+  platform: 'node',
+  target: 'node24',
+  outExtensions: ({ format }) =>
+    format === 'es'
+      ? { js: '.mjs', dts: '.d.mts' }
+      : { js: '.js', dts: '.d.ts' },
+  onSuccess: async () => {
+    // lib 内的 .js 是 CJS，.mjs 是 ESM；旧脚本的 require('./lib/xxx') 继续生效。
+    await writeFile('lib/package.json', '{\n  "type": "commonjs"\n}\n');
   },
-]);
+});

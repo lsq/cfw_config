@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Engine } from './types';
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 let tmpSequence = 0;
 
 export interface TestCacheEntry {
@@ -17,6 +17,8 @@ export interface TestCacheEntry {
   timeoutMs: number;
   /** 当前文件涉及 provider 的 mode 指纹 */
   providerModesHash: string;
+  /** 测速引擎路径、URL、超时、并发等配置指纹 */
+  testHash: string;
   /** 启用 cacheFingerprint 时保存 _nodp.yaml 内容 hash */
   fingerprint?: string;
   total: number;
@@ -54,6 +56,7 @@ function parseEntry(value: unknown): TestCacheEntry | null {
     testUrl,
     timeoutMs,
     providerModesHash,
+    testHash,
     fingerprint,
     total,
     ok,
@@ -69,6 +72,7 @@ function parseEntry(value: unknown): TestCacheEntry | null {
     typeof timeoutMs !== 'number' ||
     !Number.isFinite(timeoutMs) ||
     typeof providerModesHash !== 'string' ||
+    typeof testHash !== 'string' ||
     typeof total !== 'number' ||
     !Number.isFinite(total) ||
     typeof ok !== 'number' ||
@@ -87,6 +91,7 @@ function parseEntry(value: unknown): TestCacheEntry | null {
     testUrl,
     timeoutMs,
     providerModesHash,
+    testHash,
     total,
     ok,
     bypassed,
@@ -160,6 +165,7 @@ export interface TestCacheCheck {
   testUrl: string;
   timeoutMs: number;
   providerModesHash: string;
+  testHash: string;
   /** 启用 fingerprint 时传入当前文件 hash，否则传 undefined */
   fingerprint?: string;
 }
@@ -174,6 +180,7 @@ export function testCacheAge(
   if (entry.testUrl !== opts.testUrl) return null;
   if (entry.timeoutMs !== opts.timeoutMs) return null;
   if (entry.providerModesHash !== opts.providerModesHash) return null;
+  if (entry.testHash !== opts.testHash) return null;
   if (
     opts.fingerprint !== undefined &&
     entry.fingerprint !== opts.fingerprint
