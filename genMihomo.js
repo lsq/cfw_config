@@ -1082,7 +1082,26 @@ async function ensureTestedSnapshot(resolved, config, configPath, options) {
   }
 
   console.log(`[mihomo] source=${resolved.id} tested 缺失或已过期，先运行测速`);
-  await runTestForSource(resolved, configPath, options);
+  try {
+    await runTestForSource(resolved, configPath, options);
+  } catch (error) {
+    // CFW 刷新 profile 时可能并发触发多次解析；另一进程正在测速时直接复用
+    // 已有快照，避免整个 profile 因缓存锁等待超时而失败。
+    if (error?.code !== 'ELOCKTIMEOUT') throw error;
+    const latest = await readTestedSnapshot(resolved.testedDir);
+    const usable = [latest, snapshot].find(
+      (item) =>
+        item &&
+        item.manifest.source === expected.source &&
+        item.files.length > 0
+    );
+    if (!usable) throw error;
+    console.warn(
+      `[mihomo] source=${resolved.id} 另一轮测速正在进行，复用已有 tested 快照` +
+        `（generatedAt=${usable.manifest.generatedAt}）`
+    );
+    return usable;
+  }
   snapshot = await readTestedSnapshot(resolved.testedDir);
   if (!snapshot) {
     throw new Error(`source ${resolved.id} 测速后仍未生成 tested manifest`);

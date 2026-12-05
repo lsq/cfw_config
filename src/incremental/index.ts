@@ -22,7 +22,7 @@ export type { ScoreProfile } from './scoring/score';
 export { canaryVerdict, pickCanaries } from './guard';
 export { exportAvailable } from './output';
 export { writeTestedSnapshot } from './output/tested';
-export { JsonNodeStore, MemoryNodeStore } from './store';
+export { JsonNodeStore, MemoryNodeStore, StoreLockTimeoutError } from './store';
 export type { NodeState, NodeStore, IncrementalSummary } from './types';
 export type { L0Result, L1Result, L2Outcome, SelectDueResult } from './types';
 export { isBlockedAddress, l0Filter, l1Filter, l2Test } from './stages';

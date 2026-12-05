@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,7 @@ import { dedupeByFingerprint, readNodpDir } from '../src/incremental/reader';
 import {
   JsonNodeStore,
   MemoryNodeStore,
+  StoreLockTimeoutError,
   acquireStoreLock,
   loadMeta,
 } from '../src/incremental/store';
@@ -291,6 +293,25 @@ describe('NodeStore', () => {
     await writeFile(path.join(dir, '.lock'), '999999 0\n', 'utf8');
     const third = await acquireStoreLock(dir, { timeoutMs: 200, retryMs: 5 });
     await third.release();
+  });
+
+  it('持有锁时心跳刷新 mtime，长任务不会被判为残留', async () => {
+    const dir = await tempDir();
+    const first = await acquireStoreLock(dir, {
+      timeoutMs: 50,
+      retryMs: 5,
+      staleMs: 600,
+    });
+    const file = path.join(dir, '.lock');
+    const before = (await stat(file)).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const after = (await stat(file)).mtimeMs;
+
+    expect(after).toBeGreaterThan(before);
+    await expect(
+      acquireStoreLock(dir, { timeoutMs: 50, retryMs: 5, staleMs: 600 })
+    ).rejects.toBeInstanceOf(StoreLockTimeoutError);
+    await first.release();
   });
 });
 

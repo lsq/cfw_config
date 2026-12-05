@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface StoreLock {
@@ -14,6 +14,15 @@ export interface AcquireLockOptions {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export class StoreLockTimeoutError extends Error {
+  readonly code = 'ELOCKTIMEOUT';
+
+  constructor(file: string) {
+    super(`等待缓存锁超时: ${file}`);
+    this.name = 'StoreLockTimeoutError';
+  }
+}
+
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -26,12 +35,14 @@ function isPidAlive(pid: number): boolean {
 
 async function lockIsStale(file: string, staleMs: number): Promise<boolean> {
   try {
-    const text = await readFile(file, 'utf8');
-    const [pidText, atText] = text.trim().split(/\s+/);
-    const pid = Number(pidText);
-    const at = Number(atText);
-    if (Number.isFinite(at) && Date.now() - at > staleMs) return true;
-    return !isPidAlive(pid);
+    const [text, info] = await Promise.all([
+      readFile(file, 'utf8'),
+      stat(file),
+    ]);
+    const pid = Number(text.trim().split(/\s+/)[0]);
+    if (!isPidAlive(pid)) return true;
+    // 心跳通过 utimes 刷新 mtime；内容里的创建时间不再作为唯一依据。
+    return Date.now() - info.mtimeMs > staleMs;
   } catch {
     return true;
   }
@@ -57,10 +68,24 @@ export async function acquireStoreLock(
       const handle = await open(file, 'wx');
       await handle.writeFile(`${process.pid} ${Date.now()}\n`, 'utf8');
       await handle.close();
+      // 长测速可能持续数分钟；定期刷新 mtime，避免被其他进程误判为崩溃残留。
+      const heartbeatMs = Math.max(50, Math.floor(staleMs / 3));
+      const heartbeat = setInterval(() => {
+        const now = new Date();
+        void utimes(file, now, now).catch(() => {});
+      }, heartbeatMs);
+      heartbeat.unref?.();
+      let released = false;
       return {
         file,
         async release(): Promise<void> {
-          await rm(file, { force: true });
+          if (released) return;
+          released = true;
+          clearInterval(heartbeat);
+          const owner = await readFile(file, 'utf8')
+            .then((text) => Number(text.trim().split(/\s+/)[0]))
+            .catch(() => NaN);
+          if (owner === process.pid) await rm(file, { force: true });
         },
       };
     } catch (error) {
@@ -70,7 +95,7 @@ export async function acquireStoreLock(
         continue;
       }
       if (Date.now() >= deadline) {
-        throw new Error(`等待缓存锁超时: ${file}`);
+        throw new StoreLockTimeoutError(file);
       }
       await sleep(retryMs);
     }

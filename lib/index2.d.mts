@@ -403,6 +403,18 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
     cacheFingerprint?: boolean | undefined;
   }>>;
 }, "strip", z.ZodTypeAny, {
+  test: {
+    url: string;
+    concurrency: number;
+    engine: "mihomo" | "tcp";
+    mihomoPath: string;
+    mihomoPaths: {
+      windows: string[];
+      linux: string[];
+    };
+    timeout: number;
+    cacheFingerprint: boolean;
+  };
   outputDir: string;
   githubProxyConfig: string;
   downloadDir: string;
@@ -481,18 +493,6 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
     by: "type" | "provider" | "region";
     regionRules?: Record<string, string> | undefined;
   };
-  test: {
-    url: string;
-    concurrency: number;
-    engine: "mihomo" | "tcp";
-    mihomoPath: string;
-    mihomoPaths: {
-      windows: string[];
-      linux: string[];
-    };
-    timeout: number;
-    cacheFingerprint: boolean;
-  };
 }, {
   providers: {
     name: string;
@@ -501,6 +501,18 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
     mode?: "normal" | "skipTest" | "unused" | undefined;
     main?: boolean | undefined;
   }[];
+  test?: {
+    url?: string | undefined;
+    concurrency?: number | undefined;
+    engine?: "mihomo" | "tcp" | undefined;
+    mihomoPath?: string | undefined;
+    mihomoPaths?: {
+      windows?: string[] | undefined;
+      linux?: string[] | undefined;
+    } | undefined;
+    timeout?: number | undefined;
+    cacheFingerprint?: boolean | undefined;
+  } | undefined;
   outputDir?: string | undefined;
   githubProxyConfig?: string | undefined;
   downloadDir?: string | undefined;
@@ -571,20 +583,20 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
   group?: {
     by?: "type" | "provider" | "region" | undefined;
     regionRules?: Record<string, string> | undefined;
-  } | undefined;
-  test?: {
-    url?: string | undefined;
-    concurrency?: number | undefined;
-    engine?: "mihomo" | "tcp" | undefined;
-    mihomoPath?: string | undefined;
-    mihomoPaths?: {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    } | undefined;
-    timeout?: number | undefined;
-    cacheFingerprint?: boolean | undefined;
   } | undefined;
 }>, {
+  test: {
+    url: string;
+    concurrency: number;
+    engine: "mihomo" | "tcp";
+    mihomoPath: string;
+    mihomoPaths: {
+      windows: string[];
+      linux: string[];
+    };
+    timeout: number;
+    cacheFingerprint: boolean;
+  };
   outputDir: string;
   githubProxyConfig: string;
   downloadDir: string;
@@ -663,18 +675,6 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
     by: "type" | "provider" | "region";
     regionRules?: Record<string, string> | undefined;
   };
-  test: {
-    url: string;
-    concurrency: number;
-    engine: "mihomo" | "tcp";
-    mihomoPath: string;
-    mihomoPaths: {
-      windows: string[];
-      linux: string[];
-    };
-    timeout: number;
-    cacheFingerprint: boolean;
-  };
 }, {
   providers: {
     name: string;
@@ -683,6 +683,18 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
     mode?: "normal" | "skipTest" | "unused" | undefined;
     main?: boolean | undefined;
   }[];
+  test?: {
+    url?: string | undefined;
+    concurrency?: number | undefined;
+    engine?: "mihomo" | "tcp" | undefined;
+    mihomoPath?: string | undefined;
+    mihomoPaths?: {
+      windows?: string[] | undefined;
+      linux?: string[] | undefined;
+    } | undefined;
+    timeout?: number | undefined;
+    cacheFingerprint?: boolean | undefined;
+  } | undefined;
   outputDir?: string | undefined;
   githubProxyConfig?: string | undefined;
   downloadDir?: string | undefined;
@@ -753,18 +765,6 @@ declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
   group?: {
     by?: "type" | "provider" | "region" | undefined;
     regionRules?: Record<string, string> | undefined;
-  } | undefined;
-  test?: {
-    url?: string | undefined;
-    concurrency?: number | undefined;
-    engine?: "mihomo" | "tcp" | undefined;
-    mihomoPath?: string | undefined;
-    mihomoPaths?: {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    } | undefined;
-    timeout?: number | undefined;
-    cacheFingerprint?: boolean | undefined;
   } | undefined;
 }>;
 type Config = z.infer<typeof ConfigSchema>;
@@ -1451,4 +1451,8 @@ declare class MemoryNodeStore extends BaseNodeStore {
   load(): Promise<void>;
   flush(): Promise<void>;
 }
-export { isBlockedAddress as A, TestOptions as B, runIncrementalTest as C, runIncremental as D, countLegacyPrecheck as E, L2Outcome as F, ClashProxy as G, testProxies as H, NodeState as I, GithubProxyConfig as J, ProviderType as K, NodeStore as L, IncrementalSummary as M, L0Result as N, l2Test as O, L1Result as P, Source as Q, SelectDueResult as R, IncrementalTestOptions as S, IncrementalRunOptions as T, Engine as U, TestSummary as V, TestResult as W, Provider as X, GroupBy as Y, ProviderMode as Z, successRate as _, canaryVerdict as a, fingerprint as b, SCORE_VERSION as c, latencyConfidence as d, scoreNode as f, nextTestAt as g, nextInterval as h, exportAvailable as i, l0Filter as j, l1Filter as k, ScoreProfile as l, classify as m, JsonNodeStore as n, pickCanaries as o, selectDue as p, Config as q, writeTestedSnapshot as r, DEFAULT_SCORE_PROFILE as s, MemoryNodeStore as t, ewma as u, dedupeByFingerprint as v, IncrementalDeps as w, stableStringify as x, readNodpDir as y, TestFileSummary as z };
+declare class StoreLockTimeoutError extends Error {
+  readonly code = "ELOCKTIMEOUT";
+  constructor(file: string);
+}
+export { Source as $, l1Filter as A, TestFileSummary as B, IncrementalTestOptions as C, countLegacyPrecheck as D, IncrementalRunOptions as E, L1Result as F, TestResult as G, TestSummary as H, L2Outcome as I, Config as J, ClashProxy as K, NodeState as L, l0Filter as M, IncrementalSummary as N, runIncremental as O, L0Result as P, ProviderMode as Q, NodeStore as R, stableStringify as S, IncrementalDeps as T, testProxies as U, TestOptions as V, Engine as W, GroupBy as X, GithubProxyConfig as Y, Provider as Z, nextTestAt as _, exportAvailable as a, readNodpDir as b, DEFAULT_SCORE_PROFILE as c, ewma as d, latencyConfidence as f, nextInterval as g, classify as h, writeTestedSnapshot as i, isBlockedAddress as j, l2Test as k, SCORE_VERSION as l, selectDue as m, MemoryNodeStore as n, canaryVerdict as o, scoreNode as p, ProviderType as q, JsonNodeStore as r, pickCanaries as s, StoreLockTimeoutError as t, ScoreProfile as u, successRate as v, runIncrementalTest as w, fingerprint as x, dedupeByFingerprint as y, SelectDueResult as z };

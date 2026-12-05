@@ -316,6 +316,91 @@ describe('genMihomo method 1', () => {
     });
     expect(cfg.proxies.map((p) => p.name)).toContain('node|runner1');
   });
+
+  it('测速被其他进程占用缓存锁时复用已有 tested 快照', async () => {
+    const dir = await tempDir();
+    const configPath = await writeBaseConfig(dir, 'updateInterval: 0\n');
+    const rawConfig = load(await readFile(configPath, 'utf8'));
+    const testedDir = path.join(dir, 'outputs', 'custom', 'tested');
+    const yamlFile = path.join(testedDir, 'node_tested.yaml');
+    const reportFile = path.join(testedDir, 'node_tested.report.json');
+    await mkdir(testedDir, { recursive: true });
+    await writeFile(yamlFile, nodeYaml('cached1'), 'utf8');
+    await writeFile(reportFile, '{"ok":1}\n', 'utf8');
+    await writeFile(
+      path.join(testedDir, '.manifest.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          source: 'custom',
+          epoch: 1,
+          generatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+          providersHash: mihomoSources.providersHash(
+            (rawConfig as { providers: unknown[] }).providers
+          ),
+          testHash: mihomoSources.testConfigHash(rawConfig, dir),
+          files: [
+            {
+              key: 'node',
+              yaml: 'node_tested.yaml',
+              report: 'node_tested.report.json',
+              total: 1,
+              ok: 1,
+              bypassed: 0,
+              engine: 'tcp',
+              sha256: await hashFile(yamlFile),
+              reportSha256: hashText('{"ok":1}\n'),
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    mockDownloads();
+    const runner = vi.fn(async () => {
+      throw Object.assign(new Error('等待缓存锁超时'), {
+        code: 'ELOCKTIMEOUT',
+      });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const text = await genMihomo.genClashCfg({
+      configPath,
+      source: 'custom',
+      useTested: true,
+      testBeforeGenerate: true,
+      pipelineRunner: runner,
+      miCfg: path.join(dir, 'generated.yaml'),
+    });
+
+    const cfg = load(text) as { proxies: Array<{ name: string }> };
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(cfg.proxies.map((p) => p.name)).toContain('node|cached1');
+    expect(warn.mock.calls.flat().join('\n')).toContain('复用已有 tested 快照');
+    warn.mockRestore();
+  });
+
+  it('非缓存锁错误仍然向上抛出', async () => {
+    const dir = await tempDir();
+    const configPath = await writeBaseConfig(dir, 'updateInterval: 0\n');
+    mockDownloads();
+    const runner = vi.fn(async () => {
+      throw new Error('mihomo 启动失败');
+    });
+
+    await expect(
+      genMihomo.genClashCfg({
+        configPath,
+        source: 'custom',
+        useTested: true,
+        testBeforeGenerate: true,
+        pipelineRunner: runner,
+        miCfg: path.join(dir, 'generated.yaml'),
+      })
+    ).rejects.toThrow('mihomo 启动失败');
+  });
 });
 
 describe('genMihomo method 2', () => {

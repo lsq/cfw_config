@@ -176,6 +176,8 @@ group delay 模式下单批节点数不会超过 `incremental.l2.concurrency`；
 同一 Node 进程内，相同输出目录、测速配置和 `_nodp.yaml` 输入的并发 `test` 调用会复用同一次执行；
 该复用不跨进程，也不替代测速缓存。
 同一来源相同 fingerprint 的并发请求合并；不同 fingerprint 会取消旧任务而不排队；不同来源并行。
+跨进程用增量目录下的 `.lock` 做单写者保护，持有期间会刷新 mtime 心跳，长测速不会被误判为残留。
+CFW 的 `testBeforeGenerate` 若遇到锁等待超时且已有同来源 `tested` 快照，会记录 warning 并复用旧快照。
 
 ## 作为库使用
 
@@ -202,6 +204,8 @@ pnpm build       # tsdown → lib/（ESM + CJS + d.ts）
 `pnpm build` 会把库入口、CLI 和 `src/utils/*.ts` 全部编译到 `lib/`；ESM 使用 `.mjs`/`.d.mts`，
 CJS 使用 `.js`/`.d.ts`。`lib/package.json` 由构建自动生成，声明该目录为 commonjs，
 旧的 `require('./lib/xxx')` 路径继续可用。
+chunk 文件名不带 hash，声明文件固定由 `tsc` 生成；连续构建的 `lib/` 文件名和内容一致，
+可以直接把 `lib/` 纳入 git 管理而不必每次更新 hash 文件名。
 
 Windows 上使用 MSYS2/UCRT64 的 Node 时，`test` 和 `build` 脚本会自动设置
 `NAPI_RS_NATIVE_LIBRARY_PATH`，指向 rolldown 的 MSVC 原生绑定；标准 Windows Node、

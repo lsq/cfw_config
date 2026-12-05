@@ -69,6 +69,7 @@ export {
   DEFAULT_SCORE_PROFILE,
   fingerprint,
   JsonNodeStore,
+  StoreLockTimeoutError,
   latencyConfidence,
   MemoryNodeStore,
   canaryVerdict,

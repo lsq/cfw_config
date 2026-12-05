@@ -50,6 +50,8 @@ ESM 使用 `.mjs`/`.d.mts`，CJS 使用 `.js`/`.d.ts`；构建会生成 `lib/pac
 因此旧的 `require('./lib/xxx')` 路径继续可用。`build`/`test` 通过 `scripts/run-with-rolldown-binding.mjs` 启动；在 Windows GNU
 Node 环境下该脚本自动设置 `NAPI_RS_NATIVE_LIBRARY_PATH=@rolldown/binding-win32-<arch>-msvc`，
 无需手工配置；如环境已有别处的 MSVC `.node`，可在运行前自行设置同名环境变量覆盖。
+构建配置固定 `hash: false`（chunk 文件名不带内容 hash），并用 `dts.generator: 'tsc'` 生成声明，
+连续两次构建的 `lib/` 文件名和文件内容保持一致，便于把 `lib/` 提交到仓库而不产生无意义 diff。
 
 ## 3. 目录结构
 
@@ -360,7 +362,10 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
   `incremental.l2.concurrency` / `incremental.l2.timeoutMs`，必须为正整数。
 - `--force` 对增量调度等价于全量校准：忽略 `nextTest`，所有节点重新进入本轮漏斗；它只影响 Stage 3。
 - 同一来源相同 fingerprint 的并发请求由 `src/tester/coordinator.ts` 合并；不同 fingerprint 取消旧任务，
-  不排队。不同来源并行。增量缓存目录另用 `.lock` 做跨进程单写者保护。
+  不排队。不同来源并行。增量缓存目录另用 `.lock` 做跨进程单写者保护；锁持有期间按 `staleMs/3`
+  刷新 mtime（心跳），长测速不会被其他进程误判为残留后抢占。锁等待超时抛 `StoreLockTimeoutError`
+  （`code: ELOCKTIMEOUT`）；`genMihomo` 的 `testBeforeGenerate` 遇到该错误且已有同 source 的 tested
+  快照时记录 warning 并复用旧快照，只有完全没有可用快照时才失败。
 - `outputs/{source}/.test-status.json` 记录 `running | succeeded | failed | canceled`、epoch 和错误信息。
 - 节点复测节奏由增量调度器决定（`nextTest`、`sampleRatio`、`fullRunEveryHours`）；`updateInterval`
   用于 CFW 读取 tested 快照时的新鲜度判断，缓存未过期时 `genMihomo` 不再触发重新测速。

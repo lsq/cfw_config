@@ -18,9 +18,11 @@ export default defineConfig({
   },
   outDir: 'lib',
   format: ['esm', 'cjs'],
-  dts: true,
+  // tsc 生成声明，避免 tsgo/oxc 在同一输入下产生不同成员顺序。
+  dts: { generator: 'tsc' },
   sourcemap: false,
   clean: true,
+  hash: false,
   platform: 'node',
   target: 'node24',
   outExtensions: ({ format }) =>

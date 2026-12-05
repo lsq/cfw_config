@@ -1,5 +1,5 @@
 proxies:
-  - name: node|runner1
+  - name: node|cached1
     type: ss
     server: 1.2.3.4
     port: 8388
@@ -16,5 +16,5 @@ proxy-groups:
     lazy: true
     strategy: consistent-hashing
     proxies:
-      - node|runner1
+      - node|cached1
 rules: []
