@@ -89,6 +89,31 @@ describe('ConfigSchema downloadUpdateInterval', () => {
     expect(cfg.test.mihomoPaths).toEqual({ windows: [], linux: [] });
   });
 
+  it('增量测速默认不做 L0 DNS，L2 使用 HTTP URL 和专用 DNS', () => {
+    const cfg = ConfigSchema.parse({
+      providers,
+      incremental: {
+        l2: {
+          dns: {
+            'proxy-server-nameserver': ['https://doh.pub/dns-query'],
+          },
+        },
+      },
+    });
+    expect(cfg.incremental.l0).toEqual({ enabled: true, concurrency: 100 });
+    expect(cfg.incremental.l1.mode).toBe('advisory');
+    expect(cfg.incremental.l2.url).toBe('http://www.gstatic.com/generate_204');
+    expect(cfg.incremental.l2.groupDelay).toBe(true);
+    expect(cfg.incremental.l2.groupDelayTimeoutMs).toBe(120_000);
+    expect(cfg.incremental.l2.groupDelayFallback).toBe(true);
+    expect(cfg.incremental.l2.unifiedDelay).toBe(true);
+    expect(cfg.incremental.l2.logLevel).toBe('silent');
+    expect(cfg.incremental.l2.dns).toMatchObject({
+      enable: true,
+      'proxy-server-nameserver': ['https://doh.pub/dns-query'],
+    });
+  });
+
   it('接受 Stage 3 间隔和 fingerprint 开关', () => {
     const cfg = ConfigSchema.parse({
       updateInterval: 30_000,

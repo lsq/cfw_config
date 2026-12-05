@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Config } from '../src/config/schema';
+import { DEFAULT_INCREMENTAL, type Config } from '../src/config/schema';
 import { readNodpMeta } from '../src/dedupe/meta';
 import { dedupeProviders } from '../src/dedupe/stage';
 import { readProxyFile, writeProxyFile } from '../src/output';
@@ -29,6 +29,7 @@ function makeConfig(
     updateInterval: 0,
     providers,
     sources: {},
+    incremental: DEFAULT_INCREMENTAL,
     group: { by: groupBy },
     test: {
       engine: 'tcp',
@@ -43,7 +44,14 @@ function makeConfig(
 }
 
 function proxy(name: string, port: number): ClashProxy {
-  return { name, type: 'ss', server: '127.0.0.1', port, password: 'p' };
+  return {
+    name,
+    type: 'ss',
+    server: '127.0.0.1',
+    port,
+    cipher: 'aes-128-gcm',
+    password: 'p',
+  };
 }
 
 async function writeProvider(

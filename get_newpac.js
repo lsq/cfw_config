@@ -1,27 +1,31 @@
 // process.env.SHELL = '/bin/bash';
-const {
+import {
   exec,
   execSync,
   execFile,
   execFileSync,
-} = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const util = require('node:util');
-const axiosN = require('axios');
+} from 'node:child_process';
+import * as fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import axiosN from 'axios';
+import * as fsA from 'node:fs/promises';
+import { DOMParser } from '@xmldom/xmldom';
+import yaml from 'js-yaml';
+import xpath from 'xpath';
+import { linkToClash } from './lib/converter.mjs';
 
-const execAsync = util.promisify(exec);
-const execFileAsync = util.promisify(execFile);
-const fsA = require('node:fs/promises');
-const { DOMParser } = require('@xmldom/xmldom');
-const yaml = require('js-yaml');
-const xpath = require('xpath');
-const { linkToClash } = require('./lib/converter');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 // const {updateUrll} = require('./findNode')
 // const url = 'https://dgithub.xyz/Alvin9999/new-pac/wiki/ss%E5%85%8D%E8%B4%B9%E8%B4%A6%E5%8F%B7'
 const parser = new DOMParser();
-const process = require('node:process');
 
 const isArray = (data) => Array.isArray(data) && data.length > 0;
 function getFileNames(data) {
@@ -748,10 +752,10 @@ async function mergeData(getFn, parseFn, storePath) {
 }
 
 async function clashApi(uri, opts) {
-  const isWindows = process.platform === 'win32';
+  // const isWindows = process.platform === 'win32';
   const configData = await readyaml(mihomoConfig());
   const externalController = configData['external-controller'];
-  // const port = isWindows ? 56907 : 9090;
+  // const port = isWindows ? 60176 : 9090;
   // 3. 构建基础 Headers
   const headers = {
     'User-Agent':
@@ -919,11 +923,10 @@ function mihomoConfig() {
   console.log(`mihomo config path: ${mhdir}`);
 
   // let outputPath;
-  // if (require('node:process').platform === 'win32') {
+  // if (process.platform === 'win32') {
   //   outputPath = path.join(__dirname, 't_modified.yaml');
   // } else {
   // outputPath = mhdir;
-  // outputPath = newpacData;
   // }
 
   return mhdir;
@@ -994,18 +997,20 @@ async function processFiles(fileNames, procFn, basedir = __dirname) {
   }
 }
 
-exports.processFiles = processFiles;
-exports.readyaml = readyaml;
-exports.readConfig = readConfig;
-exports.parseData = parse_data;
-exports.mergeData = mergeData;
-exports.getPublicNodeset = getPublicNodeset;
-exports.restartMihomo = restartMihomo;
-exports.tunOn = tunOn;
-exports.updateUrl = updateUrl;
-exports.exportData = exportData;
-exports.fileExists = fileExists;
-exports.mihomoConfig = mihomoConfig;
-exports.linksToConfig = linksToConfig;
-exports.saveTextToFile = saveTextToFile;
-exports.createSymlink = createSymlink;
+export {
+  processFiles,
+  readyaml,
+  readConfig,
+  parse_data as parseData,
+  mergeData,
+  getPublicNodeset,
+  restartMihomo,
+  tunOn,
+  updateUrl,
+  exportData,
+  fileExists,
+  mihomoConfig,
+  linksToConfig,
+  saveTextToFile,
+  createSymlink,
+};

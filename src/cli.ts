@@ -29,6 +29,22 @@ function skipApiFailedOf(cmd: Command): boolean | undefined {
     : undefined;
 }
 
+function positiveInt(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`必须是正整数: ${value}`);
+  }
+  return parsed;
+}
+
+function ratio(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    throw new Error(`必须是 0~1 之间的数字: ${value}`);
+  }
+  return parsed;
+}
+
 addCommon(program.command('run'))
   .description('运行完整流水线（download → dedupe → test）')
   .option(
@@ -37,7 +53,9 @@ addCommon(program.command('run'))
   )
   .option('--group-by <by>', '覆盖分组方式：provider | region | type')
   .option('--engine <engine>', '覆盖测速引擎：mihomo | tcp')
-  .option('--force', '强制重新测试 Stage 3 节点，忽略测速缓存')
+  .option('--concurrency <n>', '覆盖测速并发数', positiveInt)
+  .option('--timeout <ms>', '覆盖单节点测速超时（毫秒）', positiveInt)
+  .option('--force', '全量重测 Stage 3 节点，忽略增量 nextTest 和测速缓存')
   .action(async function (this: Command) {
     const o = this.opts();
     const { run } = await import('./pipeline');
@@ -47,6 +65,8 @@ addCommon(program.command('run'))
       from: o.from as Stage | undefined,
       groupBy: o.groupBy,
       engine: o.engine,
+      concurrency: o.concurrency,
+      timeout: o.timeout,
       force: Boolean(o.force),
       skipApiFailed: skipApiFailedOf(this),
     });
@@ -61,7 +81,9 @@ for (const stage of ['download', 'dedupe', 'test'] as const) {
   if (stage === 'test') {
     cmd
       .option('--engine <engine>', '覆盖测速引擎：mihomo | tcp')
-      .option('--force', '强制重新测试 Stage 3 节点，忽略测速缓存');
+      .option('--concurrency <n>', '覆盖测速并发数', positiveInt)
+      .option('--timeout <ms>', '覆盖单节点测速超时（毫秒）', positiveInt)
+      .option('--force', '全量重测 Stage 3 节点，忽略增量 nextTest 和测速缓存');
   }
   cmd.action(async function (this: Command) {
     const o = this.opts();
@@ -72,6 +94,8 @@ for (const stage of ['download', 'dedupe', 'test'] as const) {
       stage,
       groupBy: o.groupBy,
       engine: o.engine,
+      concurrency: o.concurrency,
+      timeout: o.timeout,
       force: Boolean(o.force),
       skipApiFailed: skipApiFailedOf(this),
     });
@@ -98,6 +122,33 @@ addCommon(program.command('proxy'))
         console.log(
           `${String(p.latency).padStart(5)} ms  ${p.url}  (${p.sources.join(', ')})`
         );
+  });
+
+addCommon(program.command('incremental'))
+  .description('读取已有 nodp 产物，执行增量 L0 → L1 → L2 测速')
+  .option('--dir <path>', '输入目录，默认 outputs/{source}/nodp')
+  .option('--store-dir <path>', '缓存目录，默认 outputs/{source}/incremental')
+  .option('--out <path>', '导出目录，默认 <store-dir>/available')
+  .option('--limit <n>', '去重后只处理前 n 个节点', positiveInt)
+  .option('--full', '忽略 nextTest，全量校准')
+  .option('--force', '与 --full 等价')
+  .option('--sample-ratio <n>', '覆盖未到期节点的抽样比例', ratio)
+  .option('--json', '以 JSON 输出统计摘要')
+  .action(async function (this: Command) {
+    const o = this.opts();
+    const { runIncremental } = await import('./incremental');
+    const summary = await runIncremental({
+      config: o.config,
+      source: o.source,
+      inputDir: o.dir,
+      storeDir: o.storeDir,
+      outputDir: o.out,
+      limit: o.limit,
+      full: Boolean(o.full),
+      force: Boolean(o.force),
+      sampleRatio: o.sampleRatio,
+    });
+    if (o.json) console.log(JSON.stringify(summary, null, 2));
   });
 
 program.parseAsync().catch((e: unknown) => {

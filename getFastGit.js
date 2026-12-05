@@ -97,8 +97,7 @@ async function fetchProxyList() {
   return fetchGitMxgPubList();
 }
 
-// CommonJS 导出
-module.exports = {
+export {
   fetchProxyList,
   mergeAndSortProxies,
   fetchGitMxgPubList,

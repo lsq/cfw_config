@@ -1,30 +1,35 @@
-const fs = require('node:fs').promises;
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const axios = require('axios');
-const yaml = require('js-yaml');
-const { merge } = require('lodash');
-const {
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import axios from 'axios';
+import yaml from 'js-yaml';
+import lodash from 'lodash';
+import {
   exportData,
   mihomoConfig,
   restartMihomo,
   createSymlink,
-} = require('./get_newpac');
-const { getFastestProxy } = require('./githubProxy');
-const { linkToClash } = require('./lib/converter');
-const { getFlclashNode, genFlclashNode } = require('./lib/fetchFlclashnode');
-const {
+} from './get_newpac.js';
+import { getFastestProxy } from './githubProxy.js';
+import { linkToClash } from './lib/converter.mjs';
+import { getFlclashNode } from './lib/fetchFlclashnode.mjs';
+import {
   resolveMihomoSource,
   readTestedSnapshot,
   isSnapshotFresh,
   providersHash,
   testConfigHash,
-} = require('./mihomo-sources.cjs');
+} from './mihomo-sources.js';
+
+const { merge } = lodash;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const newline = /\r?\n/;
 const trimText = /机场推荐：/;
 const mihomoCfg = mihomoConfig();
-const { env } = require('node:process');
+const { env } = process;
 
 const isCI = !!env.GITHUB_ACTIONS;
 const defaultProxy = 'https://gh-proxy.org';
@@ -858,7 +863,7 @@ function testedFileProviders(snapshot) {
   );
 }
 
-async function methodTwo(config, mihomoCfg, defaultConfig = true, context = {}) {
+async function methodTwo(config, mihomoCfg, context = {}) {
   const useTested = Boolean(context.useTested);
 
   // 1. 获取模板
@@ -1094,7 +1099,6 @@ async function ensureTestedSnapshot(resolved, config, configPath, options) {
 }
 
 async function genClashCfg(options = {}) {
-  const useDefaultConfig = options.useDefConfig ?? true;
   const miCfg = options.miCfg ?? mihomoCfg;
   try {
     const configPath = path.resolve(
@@ -1107,7 +1111,6 @@ async function genClashCfg(options = {}) {
       config,
       configPath,
       sourceId,
-      genFlclashNode,
     });
     const useTested = options.useTested ?? source.useTested;
     const testBeforeGenerate =
@@ -1176,12 +1179,7 @@ async function genClashCfg(options = {}) {
       generatedConfig = await methodOne(effectiveConfig, context);
     } else if (method === 2) {
       console.log('🚀 执行方案二：模板策略');
-      generatedConfig = await methodTwo(
-        effectiveConfig,
-        miCfg,
-        useDefaultConfig,
-        context
-      );
+      generatedConfig = await methodTwo(effectiveConfig, miCfg, context);
     } else {
       throw new Error('method 必须为 1 或 2');
     }
@@ -1197,9 +1195,9 @@ async function genClashCfg(options = {}) {
     );
     await fs.mkdir(path.dirname(sourceOutput), { recursive: true });
     await fs.writeFile(sourceOutput, generatedConfig);
-    const outputPath = options.miCfg
+    const outputPath = (process.platform === 'win32' && sourceId === 'custom') ? path.resolve('t_modified.yaml') : (options.miCfg
       ? path.resolve(options.miCfg)
-      : sourceOutput;
+      : sourceOutput);
     if (path.resolve(outputPath) !== path.resolve(sourceOutput)) {
       await fs.mkdir(path.dirname(outputPath), { recursive: true });
       await fs.writeFile(outputPath, generatedConfig);
@@ -1214,11 +1212,11 @@ async function genClashCfg(options = {}) {
   }
 }
 
-if (require.main === module) {
-  genClashCfg();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  genClashCfg({ source: 'custom' });
 }
 
-module.exports = {
+export {
   methodOne,
   methodTwo,
   genClashCfg,

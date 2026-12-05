@@ -5,6 +5,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { dump } from 'js-yaml';
+import { normalizeProxyForClash } from '../parser/yaml';
 import type { ClashProxy } from '../types';
 import { describeError } from '../utils/fetch';
 import { logger } from '../utils/logger';
@@ -17,6 +18,19 @@ export interface MihomoOptions {
   timeout: number;
   concurrency: number;
   signal?: AbortSignal;
+  /** 增量 L2 的测速配置覆盖；普通 Stage 3 不传。 */
+  testConfig?: MihomoTestConfig;
+}
+
+export interface MihomoTestConfig {
+  dns?: Record<string, unknown>;
+  unifiedDelay?: boolean;
+  logLevel?: string;
+  /** 优先使用 /group/{name}/delay。 */
+  groupDelay?: boolean;
+  groupDelayTimeoutMs?: number;
+  /** group delay 失败或缺失结果时，用 /proxies/{name}/delay 逐节点确认。 */
+  groupDelayFallback?: boolean;
 }
 
 export interface MihomoDeps {
@@ -35,12 +49,17 @@ export interface MihomoDeps {
 const START_TIMEOUT = 15_000;
 /** mihomo 因个别节点配置非法而启动失败时，最多剔除多少次后重试 */
 const MAX_INVALID_RETRIES = 50;
+const DELAY_GROUP_NAME = '__latency_test__';
 
 /** 临时测速配置中除 controller 和 proxies 外的固定项。 */
 export const MIHOMO_TEST_CONFIG = {
   'allow-lan': false,
   mode: 'rule',
   'log-level': 'error',
+  // 测试配置不需要进程匹配，关闭可减少 Windows 上每条连接的开销。
+  'find-process-mode': 'off',
+  // 多 IP 域名并发建连，减少 DNS 多 A/AAAA 记录时的尾部延迟。
+  'tcp-concurrent': true,
   // 同时支持 IPv6 字面量地址和仅解析出 AAAA 的域名。
   ipv6: true,
 } as const;
@@ -66,6 +85,26 @@ function getFreePort(): Promise<number> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function createTimeoutSignal(
+  timeoutMs: number,
+  parent?: AbortSignal
+): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error('timeout'));
+  }, timeoutMs);
+  const onAbort = () => controller.abort(parent?.reason);
+  if (parent?.aborted) onAbort();
+  else parent?.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener('abort', onAbort);
+    },
+  };
+}
 
 type StartResult =
   { ok: true; child: ChildProcess } | { ok: false; output: string };
@@ -116,10 +155,11 @@ function startMihomo(
       const deadline = Date.now() + startTimeout;
       while (!settled && Date.now() < deadline) {
         try {
+          const timeout = createTimeoutSignal(1000);
           const res = await fetchImpl(`http://127.0.0.1:${port}/version`, {
             headers: { authorization: `Bearer ${secret}` },
-            signal: AbortSignal.timeout(1000),
-          });
+            signal: timeout.signal,
+          }).finally(timeout.dispose);
           if (res.ok) return finish({ ok: true, child });
         } catch {
           /* 还没起来 */
@@ -162,7 +202,7 @@ export async function testWithMihomo(
     throw error;
   }
   const results = new Array<TestResult>(proxies.length);
-  let active = proxies.map((p, i) => ({ p, i }));
+  let active = proxies.map((p, i) => ({ p, i, n: i }));
   if (active.length === 0) return [];
   const fetchImpl = deps.fetchImpl ?? fetch;
 
@@ -178,12 +218,38 @@ export async function testWithMihomo(
 
     for (let attempt = 0; ; attempt++) {
       if (active.length === 0) return results;
-      const cfg = {
+      active = active.map((entry, n) => ({ ...entry, n }));
+      const cfg: Record<string, unknown> = {
         'external-controller': `127.0.0.1:${port}`,
         secret,
         ...MIHOMO_TEST_CONFIG,
-        proxies: active.map(({ p }, n) => ({ ...p, name: `p${n}` })),
+        ...(opts.testConfig?.logLevel
+          ? { 'log-level': opts.testConfig.logLevel }
+          : {}),
+        ...(opts.testConfig?.unifiedDelay !== undefined
+          ? { 'unified-delay': opts.testConfig.unifiedDelay }
+          : {}),
+        ...(opts.testConfig?.dns ? { dns: opts.testConfig.dns } : {}),
+        proxies: active.map(({ p }, n) => ({
+          ...normalizeProxyForClash(p),
+          name: `p${n}`,
+        })),
         rules: ['MATCH,DIRECT'],
+        ...(opts.testConfig?.groupDelay
+          ? {
+              'proxy-groups': [
+                {
+                  name: DELAY_GROUP_NAME,
+                  type: 'url-test',
+                  proxies: active.map((_entry, n) => `p${n}`),
+                  url: opts.url,
+                  interval: 3600,
+                  timeout: opts.timeout,
+                  lazy: true,
+                },
+              ],
+            }
+          : {}),
       };
       await writeFile(
         cfgFile,
@@ -227,36 +293,140 @@ export async function testWithMihomo(
     }
 
     const auth = { authorization: `Bearer ${secret}` };
-    await pool(active, opts.concurrency, async ({ i }, n) => {
-      const q = new URLSearchParams({
-        url: opts.url,
-        timeout: String(opts.timeout),
-      });
-      try {
-        const res = await fetchImpl(
-          `http://127.0.0.1:${port}/proxies/p${n}/delay?${q}`,
-          {
-            headers: auth,
-            signal: opts.signal
-              ? AbortSignal.any([
-                  opts.signal,
-                  AbortSignal.timeout(opts.timeout + 3000),
-                ])
-              : AbortSignal.timeout(opts.timeout + 3000),
-          }
-        );
-        const body = (await res.json().catch(() => ({}))) as {
-          delay?: number;
-          message?: string;
-        };
-        results[i] =
-          res.ok && typeof body.delay === 'number' && body.delay > 0
-            ? { ok: true, latency: body.delay }
-            : { ok: false, error: body.message ?? `HTTP ${res.status}` };
-      } catch (e) {
-        results[i] = { ok: false, error: describeError(e) };
-      }
+    const query = new URLSearchParams({
+      url: opts.url,
+      timeout: String(opts.timeout),
     });
+
+    const runProxyDelay = async (
+      items: readonly { i: number; n: number }[] = active
+    ): Promise<void> => {
+      await pool(items, opts.concurrency, async ({ i, n }) => {
+        const timeout = createTimeoutSignal(opts.timeout + 3000, opts.signal);
+        try {
+          const res = await fetchImpl(
+            `http://127.0.0.1:${port}/proxies/p${n}/delay?${query}`,
+            {
+              headers: auth,
+              signal: timeout.signal,
+            }
+          );
+          const body = (await res.json().catch(() => ({}))) as {
+            delay?: number;
+            message?: string;
+          };
+          results[i] =
+            res.ok && typeof body.delay === 'number' && body.delay > 0
+              ? { ok: true, latency: body.delay }
+              : { ok: false, error: body.message ?? `HTTP ${res.status}` };
+        } catch (e) {
+          results[i] = { ok: false, error: describeError(e) };
+        } finally {
+          timeout.dispose();
+        }
+      });
+    };
+
+    const runGroupDelay = async (): Promise<void> => {
+      const groupTimeout =
+        opts.testConfig?.groupDelayTimeoutMs ??
+        Math.max(30_000, opts.timeout * 3);
+      const timeout = createTimeoutSignal(groupTimeout, opts.signal);
+      const res = await fetchImpl(
+        `http://127.0.0.1:${port}/group/${encodeURIComponent(DELAY_GROUP_NAME)}/delay?${query}`,
+        {
+          headers: auth,
+          signal: timeout.signal,
+        }
+      ).finally(timeout.dispose);
+      const text = await res.text();
+      let body: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          body = parsed as Record<string, unknown>;
+        }
+      } catch {
+        /* mihomo 的 500 可能是纯文本 */
+      }
+      if (!res.ok) {
+        const message =
+          typeof body?.message === 'string'
+            ? body.message
+            : text.trim() || `group delay HTTP ${res.status}`;
+        // mihomo 在整组全部失败时返回 500 "all proxies timeout"，
+        // 这是有效的“全部失败”结果，不应再逐节点重测一遍。
+        if (/all proxies (?:timeout|failed)/i.test(message)) {
+          active.forEach(({ i }) => {
+            results[i] = { ok: false, error: message };
+          });
+          if (opts.testConfig?.groupDelayFallback !== false) {
+            logger.debug(
+              `[test] group delay 全部超时，逐节点确认 ${active.length} 个节点`
+            );
+            await runProxyDelay(active);
+          }
+          return;
+        }
+        throw new Error(message);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new Error('group delay 返回格式非法');
+      }
+      const failed: Array<{ i: number; n: number }> = [];
+      active.forEach((entry, n) => {
+        const { i } = entry;
+        const value = body[`p${n}`];
+        if (typeof value === 'number' && value > 0) {
+          results[i] = { ok: true, latency: value };
+          return;
+        }
+        if (
+          value &&
+          typeof value === 'object' &&
+          typeof (value as { delay?: unknown }).delay === 'number' &&
+          (value as { delay: number }).delay > 0
+        ) {
+          results[i] = {
+            ok: true,
+            latency: (value as { delay: number }).delay,
+          };
+          return;
+        }
+        const message =
+          value &&
+          typeof value === 'object' &&
+          typeof (value as { message?: unknown }).message === 'string'
+            ? (value as { message: string }).message
+            : 'group delay 未返回结果';
+        results[i] = { ok: false, error: message };
+        failed.push(entry);
+      });
+      if (failed.length > 0 && opts.testConfig?.groupDelayFallback !== false) {
+        logger.debug(
+          `[test] group delay 失败/缺失 ${failed.length} 个节点，逐节点确认`
+        );
+        await runProxyDelay(failed);
+      }
+    };
+
+    if (opts.testConfig?.groupDelay) {
+      try {
+        await runGroupDelay();
+      } catch (error) {
+        if (opts.signal?.aborted) {
+          const aborted = new Error('测速任务已取消');
+          aborted.name = 'AbortError';
+          throw aborted;
+        }
+        logger.warn(
+          `[test] group delay 失败，回退逐节点测速: ${(error as Error).message}`
+        );
+        await runProxyDelay();
+      }
+    } else {
+      await runProxyDelay();
+    }
     if (opts.signal?.aborted) {
       const error = new Error('测速任务已取消');
       error.name = 'AbortError';

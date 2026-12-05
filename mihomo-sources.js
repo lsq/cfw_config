@@ -1,7 +1,8 @@
-const { createHash } = require('node:crypto');
-const fsp = require('node:fs/promises');
-const path = require('node:path');
-const yaml = require('js-yaml');
+import { createHash } from 'node:crypto';
+import * as fsp from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import yaml from 'js-yaml';
 
 const MANIFEST_FILE = '.manifest.json';
 const DEFAULT_SOURCE_ID = 'custom';
@@ -24,16 +25,7 @@ function providersHash(providers) {
   );
 }
 
-function resolveTestPath(value, configDir) {
-  if (!value || typeof value !== 'string') return value;
-  return /[\\/]/.test(value) && configDir
-    ? path.resolve(configDir, value)
-    : value;
-}
-
-function testConfigHash(config, configDir) {
-  const windows = config.test?.mihomoPaths?.windows || [];
-  const linux = config.test?.mihomoPaths?.linux || [];
+function testConfigHash(config, _configDir) {
   return hashText(
     JSON.stringify({
       engine: config.test?.engine || 'mihomo',
@@ -41,14 +33,6 @@ function testConfigHash(config, configDir) {
       timeout: config.test?.timeout ?? 5000,
       concurrency: config.test?.concurrency ?? 50,
       cacheFingerprint: config.test?.cacheFingerprint !== false,
-      mihomoPath: resolveTestPath(
-        config.test?.mihomoPath || 'mihomo',
-        configDir
-      ),
-      mihomoPaths: {
-        windows: windows.map((value) => resolveTestPath(value, configDir)),
-        linux: linux.map((value) => resolveTestPath(value, configDir)),
-      },
       groupBy: config.group?.by || 'provider',
     })
   );
@@ -105,6 +89,48 @@ async function loadProvidersFile(file) {
   return normalizeProviders(raw, file);
 }
 
+async function loadModuleProviders(setting, sourceId, configDir) {
+  if (!setting.module) {
+    throw new Error(`source ${sourceId} 未配置 module`);
+  }
+  if (!setting.export) {
+    throw new Error(`source ${sourceId} 未配置 export`);
+  }
+  if (
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(setting.module) &&
+    !/^[A-Za-z]:[\\/]/.test(setting.module)
+  ) {
+    throw new Error(`source ${sourceId} 的 module 必须是本地文件路径`);
+  }
+
+  const moduleFile = path.resolve(configDir, setting.module);
+  let imported;
+  try {
+    imported = await import(pathToFileURL(moduleFile).href);
+  } catch (error) {
+    throw new Error(
+      `source ${sourceId} 无法加载模块 ${moduleFile}: ${error.message}`
+    );
+  }
+
+  const generator = imported[setting.export];
+  if (typeof generator !== 'function') {
+    throw new Error(
+      `source ${sourceId} 模块 ${moduleFile} 未导出函数: ${setting.export}`
+    );
+  }
+
+  let generated;
+  try {
+    generated = await generator();
+  } catch (error) {
+    throw new Error(
+      `source ${sourceId} 模块 ${setting.export}() 执行失败: ${error.message}`
+    );
+  }
+  return normalizeProviders(generated, `${moduleFile}#${setting.export}()`);
+}
+
 function sourceSetting(config, sourceId) {
   const sources = config.sources || {};
   if (sources[sourceId]) return sources[sourceId];
@@ -125,7 +151,6 @@ async function resolveMihomoSource(options) {
     config,
     configPath,
     sourceId = DEFAULT_SOURCE_ID,
-    genFlclashNode,
   } = options;
   if (
     sourceId === '.' ||
@@ -149,20 +174,6 @@ async function resolveMihomoSource(options) {
   let providers;
   if (setting.type === 'config') {
     providers = normalizeProviders(config.providers, configPath);
-  } else if (setting.type === 'flclash') {
-    if (typeof genFlclashNode !== 'function') {
-      throw new Error('flClashNode source 缺少 genFlclashNode 实现');
-    }
-    const generated = await genFlclashNode();
-    providers = normalizeProviders(
-      generated.map((item) => ({
-        name: item.name,
-        type: item.type === 'base64' ? 'base64' : 'yaml',
-        url: item.url,
-        mode: 'normal',
-      })),
-      'genFlclashNode()'
-    );
   } else if (setting.type === 'file') {
     if (!setting.providersFile) {
       throw new Error(`source ${sourceId} 未配置 providersFile`);
@@ -170,6 +181,8 @@ async function resolveMihomoSource(options) {
     providers = await loadProvidersFile(
       path.resolve(configDir, setting.providersFile)
     );
+  } else if (setting.type === 'module') {
+    providers = await loadModuleProviders(setting, sourceId, configDir);
   } else {
     throw new Error(`不支持的 source type: ${setting.type}`);
   }
@@ -289,7 +302,7 @@ function isSnapshotFresh(snapshot, expected, updateInterval) {
   return age >= 0 && age < updateInterval;
 }
 
-module.exports = {
+export {
   DEFAULT_SOURCE_ID,
   MANIFEST_FILE,
   hashText,

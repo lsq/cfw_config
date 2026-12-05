@@ -1,80 +1,40 @@
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-const require = createRequire(import.meta.url);
-const Module = require('node:module') as {
-  _extensions: Record<
-    string,
-    (
-      module: { _compile(code: string, filename: string): void },
-      filename: string
-    ) => void
-  >;
-};
-const projectRoot = path.resolve(__dirname, '..');
-const defaultJsLoader = Module._extensions['.js'];
-const cjsLoader = (
-  module: { _compile(code: string, filename: string): void },
-  filename: string
-): void => {
-  const isProjectCjs =
-    filename.startsWith(projectRoot) &&
-    !filename.includes(`${path.sep}node_modules${path.sep}`) &&
-    !filename.includes(`${path.sep}src${path.sep}`) &&
-    !filename.includes(`${path.sep}tests${path.sep}`);
-  if (isProjectCjs) {
-    module._compile(readFileSync(filename, 'utf8'), filename);
-    return;
-  }
-  defaultJsLoader(module, filename);
-};
+const sourceOptions = {
+  custom: { useTested: false, testBeforeGenerate: false },
+  flClashNode: { useTested: false },
+  jiedian: { useTested: true, testBeforeGenerate: true },
+} as const;
 
-const genClashCfg = vi.fn(async (options: { source: string }) => {
-  return `source: ${options.source}\n`;
-});
+const mocks = vi.hoisted(() => ({
+  genClashCfg: vi.fn(async (options: { source: string }) => {
+    return `source: ${options.source}\n`;
+  }),
+}));
 
-function cacheModule(file: string, exports: unknown): void {
-  const resolved = require.resolve(file);
-  require.cache[resolved] = {
-    id: resolved,
-    filename: resolved,
-    loaded: true,
-    children: [],
-    paths: [],
-    exports,
-  } as unknown as NodeModule;
-}
+vi.mock('../genMihomo.js', () => ({
+  genClashCfg: mocks.genClashCfg,
+}));
+vi.mock('../get_newpac.js', () => ({
+  parseData: vi.fn(),
+}));
 
-beforeAll(() => {
-  Module._extensions['.js'] = cjsLoader;
-  cacheModule('../genMihomo', { genClashCfg });
-  cacheModule('../get_newpac', { parseData: vi.fn() });
-});
-
-afterAll(() => {
-  Module._extensions['.js'] = defaultJsLoader;
-  delete require.cache[require.resolve('../parse')];
-  delete require.cache[require.resolve('../genMihomo')];
-  delete require.cache[require.resolve('../get_newpac')];
-});
+const parseModule = await import('../parse.js');
+const { parse } = parseModule;
 
 describe('parse.js source routing', () => {
+  it('原生 ESM 同时提供 named/default parse 导出', () => {
+    expect(typeof parse).toBe('function');
+    expect(parseModule.default.parse).toBe(parse);
+  });
+
   it.each(['custom', 'flClashNode', 'jiedian'])(
     '%s profile 路由到同名来源',
     async (name) => {
-      genClashCfg.mockClear();
-      const parse = require('../parse') as {
-        parse(
-          raw: string,
-          ctx: Record<string, unknown>,
-          profile: Record<string, unknown>
-        ): Promise<string>;
-      };
+      mocks.genClashCfg.mockClear();
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       try {
-        const output = await parse.parse(
+        const output = await parse(
           '',
           {
             axios: {},
@@ -88,7 +48,10 @@ describe('parse.js source routing', () => {
       } finally {
         log.mockRestore();
       }
-      expect(genClashCfg).toHaveBeenCalledWith({ source: name });
+      expect(mocks.genClashCfg).toHaveBeenCalledWith({
+        source: name,
+        ...sourceOptions[name as keyof typeof sourceOptions],
+      });
     }
   );
 });

@@ -1,8 +1,9 @@
 import path from 'node:path';
 import type { Config } from '../config/schema';
+import { runIncrementalTest } from '../incremental/test';
 import { logger } from '../utils/logger';
 import { providersHash, testConfigHash, writeFileAtomic } from './manifest';
-import { testProxies, type TestOptions, type TestSummary } from './index';
+import type { TestOptions, TestSummary } from './index';
 
 interface ActiveRun {
   key: string;
@@ -56,7 +57,10 @@ function runKey(config: Config, options: TestOptions): string {
     outputDir: config.outputDir,
     providersHash: providersHash(config.providers),
     testHash: testConfigHash(config),
+    incremental: config.incremental,
     engine: options.engine ?? config.test.engine,
+    concurrency: options.concurrency,
+    timeout: options.timeout,
     force: Boolean(options.force),
   });
 }
@@ -108,9 +112,13 @@ export async function runSourceTest(
   });
   const promise = startGate
     .then(() =>
-      testProxies(config, {
-        ...options,
-        sourceId,
+      runIncrementalTest({
+        config,
+        source: sourceId,
+        engine: options.engine,
+        concurrency: options.concurrency,
+        timeout: options.timeout,
+        force: options.force,
         signal: controller.signal,
         epoch,
       })

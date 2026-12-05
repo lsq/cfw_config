@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Config } from '../src/config/schema';
+import { DEFAULT_INCREMENTAL, type Config } from '../src/config/schema';
 import { downloadProviders } from '../src/downloader';
 import { clearSingleFlight } from '../src/utils/single-flight';
 
@@ -34,6 +34,7 @@ function makeConfig(
     updateInterval: 0,
     providers,
     sources: {},
+    incremental: DEFAULT_INCREMENTAL,
     group: { by: 'provider' },
     test: {
       engine: 'tcp',

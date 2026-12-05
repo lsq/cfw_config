@@ -125,3 +125,302 @@ pwsh -NoProfile -File .\scripts\debug-capture.ps1 -Action proxy -Runner pnpm
 
 如果 `config.yaml` 里的 `githubProxyConfig` 指向非仓库根目录的 `githubProxy.yaml`，
 请显式传入 `-GithubProxy`，否则快照会取默认的根目录文件。
+
+---
+
+# check-nodp.mjs 使用说明
+
+`scripts/check-nodp.mjs` 用于检查 `outputs/<source>/nodp/*_nodp.yaml` 是否合法。
+
+它会：
+
+1. 用项目真实的 `parseClashYamlReport()` 解析每个文件，统计保留/过滤节点及原因；
+2. 把保留节点写入临时 mihomo 配置，执行 `mihomo -t`；
+3. 如果 mihomo 仍报非法节点，按 `proxy N:` 逐个剔除并记录每个节点的失败原因；
+4. 输出 JSON 报告，默认写到 `outputs/<source>/nodp-check.report.json`。
+
+## 快速开始
+
+```powershell
+# 先构建 lib（脚本从 lib/index.mjs 读取真实解析器）
+pnpm build
+
+# 检查默认 custom 来源
+pnpm check:nodp
+
+# 检查 jiedian 来源，并打印全部非法节点明细
+pnpm check:nodp --source jiedian --verbose
+
+# 只做解析检查，不启动 mihomo
+pnpm check:nodp --source jiedian --no-mihomo
+
+# 指定目录、mihomo 和报告路径
+node scripts/check-nodp.mjs --dir outputs/jiedian/nodp `
+  --mihomo downloads/mihomo.exe `
+  --out debug-output/jiedian-nodp-check.json
+```
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--source <id>` | `custom` | 读取 `outputs/<id>/nodp` |
+| `--dir <path>` | 空 | 直接指定 nodp 目录，覆盖 `--source` |
+| `--mihomo <path>` | `downloads/mihomo.exe` 或 PATH | mihomo 可执行文件 |
+| `--out <path>` | `outputs/<source>/nodp-check.report.json` | 报告输出路径 |
+| `--limit <n>` | `200` | mihomo 最多剔除多少个非法节点 |
+| `--no-mihomo` | 关闭 | 只做解析检查 |
+| `--verbose` | 关闭 | 打印全部非法/剔除明细 |
+
+## 报告内容
+
+报告包含：
+
+- `files`：每个文件的 `total`、`kept`、`invalid`，解析失败时带 `error`；
+- `totals`：文件数、原始节点数、保留数、过滤数、mihomo 额外剔除数；
+- `invalid`：解析阶段被过滤的节点，包含 `file`、`line`、`content`、`type`、`errors`
+  （如缺 `password`、`obfs-password`）；
+- `mihomo`：使用的内核、版本、状态、额外剔除的节点及原因。
+
+`mihomo.removed[]` 中每个节点包含：
+
+- `index`：在本次 mihomo 配置中的下标（会随逐个剔除变化）；
+- `reason`：mihomo 返回的错误，例如 `proxy 1: 'alpn' is not a slice`；
+- `file`、`line`：节点在 `*_nodp.yaml` 中的文件名和 1-based 起始行号；
+- `content`：该节点在 `*_nodp.yaml` 中的原始 YAML 块（从 `- name:` 到下一个节点前）；
+- `proxy`：解析、清洗后的节点对象。
+
+默认控制台只打印 `文件:行号 节点名 :: 错误`；加 `--verbose` 时会同时打印原始 `content`。
+
+退出码：解析异常或 mihomo 校验最终失败时为 `1`；仅存在被解析器过滤的节点时仍为 `0`。
+
+---
+
+# incremental-report.mjs 使用说明
+
+`scripts/incremental-report.mjs` 用现有 `outputs/<source>/nodp/*_nodp.yaml` 做真实
+L0-L2 增量测速，并把运行摘要、导出结果、失败原因和 Top 节点写成 Markdown/JSON 报告。
+
+默认来源是 `jiedian`，默认只测 100 个节点；`--all` 才跑全量。
+
+## 快速开始
+
+```powershell
+# 先构建 lib（脚本从 lib/incremental.mjs 调用真实测速库）
+pnpm build
+
+# 真实测 100 个 jiedian 节点并生成报告
+pnpm report:jiedian --limit 100 --force
+
+# 只测 20 个，报告展示前 8 个可用节点
+node scripts/incremental-report.mjs --source jiedian --limit 20 --force --top 8
+
+# 跑全量 jiedian
+node scripts/incremental-report.mjs --source jiedian --all --force
+
+# 不重测，只根据已有 available/summary/report 重新渲染
+node scripts/incremental-report.mjs --source jiedian --report-only
+```
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--source` | `jiedian` | 来源目录，读取 `outputs/<source>/nodp` |
+| `--config` | `config.yaml` | 配置文件 |
+| `--dir` | `outputs/<source>/nodp` | 直接指定输入目录 |
+| `--store-dir` | `outputs/<source>/incremental` | 缓存目录 |
+| `--out` | `<store-dir>/available` | 导出目录 |
+| `--limit` | `100` | 去重后只测前 n 个；`0` 表示全量 |
+| `--all` | 关闭 | 等价于 `--limit 0` |
+| `--force` | 关闭 | 强制重测本轮节点 |
+| `--full` | 关闭 | 全量校准（忽略 `nextTest`） |
+| `--sample-ratio` | 配置值 | 覆盖未到期节点抽样比例 |
+| `--mihomo` | 配置值 | 指定 mihomo 可执行文件 |
+| `--top` | `20` | 报告展示前 n 个可用节点 |
+| `--report` | `<out>/incremental-report.md` | Markdown 报告路径 |
+| `--report-only` | 关闭 | 不测速，只渲染已有结果 |
+| `--json` | 关闭 | 以 JSON 输出报告 |
+
+## 产物
+
+```text
+outputs/<source>/incremental/available/
+  available.yaml
+  available.json
+  summary.json
+  incremental-report.md
+  incremental-report.json
+```
+
+报告包含：
+
+- 阶段耗时表（prepare/L0/L1/L2/persist-export）及最慢阶段；
+- L0/L1/L2 漏斗计数、到期/抽样/金丝雀/漂移状态；
+- 可用节点数量、评分档和版本、`speedSource`、平均 `latencyConfidence`；
+- Top N 可用节点的名称、类型、地址、延迟、分数、置信度、失败连击；
+- 按节点类型的数量和平均延迟/分数；
+- 从 `state.json.lastError` 汇总的失败原因 Top；
+- `available.yaml`/`available.json`/`summary.json`/报告文件的绝对路径。
+
+报告中的 `score` 和 `latencyConfidence` 来自导出时重新计算，不会写回节点 YAML。
+
+## 全量实测对比
+
+2026-12-04 对 `outputs/jiedian/nodp` 执行：
+
+```powershell
+node scripts/incremental-report.mjs --source jiedian --all --force --top 20
+```
+
+25 个文件、19,591 个去重节点。旧实现（L0 DNS + L1 strict）约 210 秒；
+新实现（L0 静态 + L1 advisory + L2 group delay）约 106.5 秒：
+
+| 阶段 | 旧实现 | 新实现 |
+|---|---:|---:|
+| prepare | 871 ms | 838 ms |
+| L0 | 180,223 ms | 57 ms |
+| L1 | 18,228 ms | 31,817 ms |
+| L2 | 10,555 ms | 73,613 ms |
+| persist/export | 104 ms | 126 ms |
+| total | 209,999 ms | 106,473 ms |
+
+新实现最长阶段是 L2 group delay。500 节点基准约 6.36 秒（30 可用 / 470 失败），
+全量本轮 L2 可用 38、导出 76。首次从旧 L0/L1 缓存切换时必须执行一次
+`--all --force`。
+
+---
+
+# source-stats.mjs 使用说明
+
+`scripts/source-stats.mjs` 按 provider 统计一个 source 的节点数据和测速结果。
+
+数据来源：
+
+- `downloads/`：重新解析每个 provider 的下载文件，用于计算解析数、源内去重和「独有」；
+- `outputs/<source>/nodp/`：全局去重后实际归到每个 provider 的节点，以及 `.nodp-meta.json` 来源映射；
+- `outputs/<source>/tested/`：`*_tested.report.json` 中的通过状态、延迟和稳定性。
+
+## 快速开始
+
+```powershell
+# 先构建 lib（脚本从 lib/index.mjs 调用统计库）
+pnpm build
+
+# 统计 jiedian 下所有 provider
+pnpm stats:sources --source jiedian
+
+# 指定 provider，查看节点明细（默认最多 100 行）
+pnpm stats:sources --source jiedian --provider aiboboxx-v2rayfree
+
+# 查看该 provider 全部节点
+pnpm stats:sources --source jiedian aiboboxx-v2rayfree --all
+
+# 输出 JSON 到文件
+pnpm stats:sources --source jiedian --json --out debug-output/jiedian-stats.json
+```
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--source <id>` | `custom` | 来源目录，读取 `outputs/<id>/...`；provider 列表来自 `config.yaml.sources` |
+| `--provider <name>` | 空 | 输出该 provider 的节点明细；也支持位置参数，例如 `... jiedian <provider>` |
+| `--detail <name>` | 空 | `--provider` 的别名 |
+| `--config <path>` | `config.yaml` | 配置文件 |
+| `--limit <n>` | `100` | 明细最多输出 n 个节点；`0` 表示全部 |
+| `--all` | 关闭 | 等价于 `--limit 0` |
+| `--json` | 关闭 | 输出 JSON，而不是 Markdown |
+| `--out <path>` | 空 | 同时写文件；`.json` 后缀按 JSON 写，其他按 Markdown 写 |
+
+位置参数只接受一个 provider 名；`--source` 仍表示 `custom` / `flClashNode` / `jiedian`
+这类来源集合，不会和 provider 名混用。
+
+## 统计口径
+
+| 列 | 含义 |
+|---|---|
+| 解析 | 下载文件解析出的原始节点数，未去重 |
+| 源内去重 | 同一 provider 内按去重 key（type/server/port/认证字段/ws path）去重后的数量 |
+| 去重后 | 全局去重后实际归到该 provider 的节点数，来自 nodp 产物 |
+| 独有 | 该去重 key 只出现在这一个 provider 的节点数 |
+| 已测 | tested report 中有记录、且不是 skipTest bypass 的节点数 |
+| 通过 | 其中 `ok: true` 的节点数 |
+| 通过率 | `通过 / 已测` |
+| 覆盖 | `已测 / 去重后` |
+
+「独有」需要所有下载文件都存在且能解析；任意文件缺失或解析失败时，
+脚本会在 `warnings` 中列出，并把独有数量显示为 `-`，避免给出错误结论。
+
+## 明细
+
+指定 `--provider` 后，节点明细包含：
+
+- 节点名称、协议；
+- 延迟：优先本轮 tested report 的 `latency`，没有时回退到 `state.delayEwma`；
+- 稳定性：`state.okCnt / state.testCnt`，同时显示成功次数和总测速次数；
+- 状态：通过 / 失败 / 跳过 / bypass / 未测；
+- 失败连击和最近错误。
+
+排序为：通过节点优先，其次按延迟升序；失败节点也会列出，便于定位。
+
+---
+
+# compare-l2-group-vs-single.mjs 使用说明
+
+`scripts/compare-l2-group-vs-single.mjs` 用同一批节点对比 L2 的两种测速方式：
+
+- `GET /group/{name}/delay`：当前增量 L2 的 group delay；
+- `GET /proxies/{name}/delay`：旧的逐节点并发测速。
+
+默认从 `outputs/jiedian/nodp/mahdibland-v2rayaggregator_nodp.yaml` 抽取 200 个按协议分层的节点，
+固定随机种子，依次运行：
+
+1. 逐节点 `concurrency=200`（基准）；
+2. 逐节点 `concurrency=50`；
+3. 当前 group 配置（`incremental.l2.batchSize` / `instances`，单批不超过 `concurrency`）；
+4. group 对齐配置（`batchSize=200`、`instances=1`）；
+5. `group-legacy-800x2`：不按 `concurrency` 截断单批节点数，复现旧的真 800 批量行为。
+
+脚本只调用测速库，不写入真实 `state.json`、`tested` 或 `incremental` 状态。
+
+## 快速开始
+
+```powershell
+pnpm build
+pnpm compare:l2 --source jiedian
+```
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--source <id>` | `jiedian` | 来源 |
+| `--file <key>` | `mahdibland-v2rayaggregator` | nodp 文件 key，可带 `_nodp.yaml` |
+| `--dir <path>` | `outputs/<source>/nodp` | 直接指定 nodp 目录 |
+| `--config <path>` | `config.yaml` | 配置文件 |
+| `--sample <n>` | `200` | 分层样本数 |
+| `--seed <n>` | `20261205` | 抽样随机种子 |
+| `--mihomo <path>` | 配置值 / `downloads/mihomo.exe` | mihomo 可执行文件 |
+| `--out <dir>` | `debug-output/l2-compare/<timestamp>` | 输出目录 |
+| `--json` | 关闭 | 控制台输出 JSON |
+
+## 输出与判读
+
+输出目录包含 `compare.json` 和 `compare.md`：
+
+- 每个 arm 的成功/失败数、耗时、延迟中位数和 P95；
+- 以 `single-200` 为基准的：
+  - `bothOk` / `bothFail`
+  - `refOnlyOk`：逐节点成功但 group 失败，即 group 漏判
+  - `armOnlyOk`：group 成功但逐节点失败，需要单独复核；基准也可能漏判
+  - `falseNegativeRate`
+- 最多 20 个假阴性示例，带节点名、类型、基准延迟和 group 错误。
+
+注意：当样本节点本身全部不可用时，所有 arm 都会显示 0 成功，这时对比的是“失败是否一致”，
+不能证明 group 有误判。应另用缓存中已知可用的节点做 control，确认本机、mihomo 和网络正常。
+如果出现 `armOnlyOk`，不要直接判定 group 假阳性；先对该节点重复跑逐节点和 group，
+因为全量逐节点测速本身也可能因并发、时序或节点抖动漏判。
+
+如果样本数小于 `batchSize`，`group-current` 和 `group-aligned` 都只会产生一个批次；
+要验证大批次压力，请增大 `--sample` 或直接用全量 nodp 运行。

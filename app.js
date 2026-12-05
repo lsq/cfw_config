@@ -1,83 +1,102 @@
-const os = require('node:os');
-const path = require('node:path');
-const { env } = require('node:process');
-const { DOMParser } = require('@xmldom/xmldom');
-const xpath = require('xpath');
-const { genClashCfg } = require('./genMihomo');
-const {
-  getPublicNodeset,
-  mergeData,
-  parseData,
-  restartMihomo,
-  tunOn,
-  mihomoConfig,
-} = require('./get_newpac');
-const math = require('./math');
+#!/usr/bin/env node
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import yaml from 'js-yaml';
+import { genClashCfg } from './genMihomo.js';
+import { mihomoConfig, restartMihomo } from './get_newpac.js';
 
-const isCI = !!env.GITHUB_ACTIONS;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_SOURCE = 'custom';
+const defaultConfig = path.join(__dirname, 'config.yaml');
 
-const html = `<code>abc\nbcb13ecb-4f63-4257-ae01-ec5aeaa613a5@157.254.223.64\ndef</code>`;
-const doc = new DOMParser().parseFromString(html, 'text/html');
-// 用 XPath 代替 querySelector
-const codeNode = xpath.parse('//code').select({ node: doc, isHtml: true });
-// console.log(codeNode)
-if (codeNode) {
-  console.log(codeNode[0].textContent); // ✅ 正确获取文本
-}
-// 输出: email protected （或类似）
+function usage(availableSources) {
+  const sourceList = availableSources.length
+    ? availableSources.join(' | ')
+    : DEFAULT_SOURCE;
+  return `Usage: node app.js [source] [options]
 
-console.log(`${new Date().toLocaleString()}`);
-console.log(math.add(8, 8));
+Generate the Clash/Mihomo config using a source from config.yaml.
 
-const str = 'haha';
+Arguments:
+  source                 source id (default: ${DEFAULT_SOURCE})
+                         available: ${sourceList}
 
-function createParsedata() {
-  let used = false;
-  return (data) => (used ? data : ((used = true), `${data}${str}`));
+Options:
+  -s, --source <id>      source id, same as the positional argument
+  -c, --config <path>    config.yaml path (default: ${defaultConfig})
+      --no-reload        do not reload mihomo after generation
+  -h, --help             show this help
+`;
 }
 
-// 使用示例
-const processArray = (arr) => arr.map(createParsedata());
+async function listSources(configPath) {
+  try {
+    const config = yaml.load(await readFile(configPath, 'utf8')) ?? {};
+    return Object.keys(config.sources ?? {});
+  } catch {
+    return [];
+  }
+}
 
-console.log(processArray([])); // []
-console.log(processArray(['x'])); // ["xhaha"]
-console.log(processArray(['a', 'b'])); // ["ahaha", "b"]
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    allowNegative: true,
+    options: {
+      source: { type: 'string', short: 's' },
+      config: { type: 'string', short: 'c', default: defaultConfig },
+      reload: { type: 'boolean', default: !process.env.GITHUB_ACTIONS },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
 
-const giturl =
-  // 'https://gh-proxy.com/https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml';
-  'https://gh-proxy.com/raw.githubusercontent.com/free18/v2ray/refs/heads/main/c.yaml';
-// const newpacData = path.join(__dirname, 'newpac.yaml');
-const outputPath = mihomoConfig();
+  const configPath = path.resolve(values.config);
+  const availableSources = await listSources(configPath);
 
-// getPublicNodeset(giturl, outputPath);
-const getNodesetForUrl = (url) => () => getPublicNodeset(url);
+  if (values.help) {
+    process.stdout.write(usage(availableSources));
+    return;
+  }
 
-async function reloadConfig() {
-  const restartOrNot = await restartMihomo();
-  if (restartOrNot) {
+  if (values.source && positionals.length > 0) {
+    throw new Error('source 只能指定一次：使用位置参数或 --source');
+  }
+  if (positionals.length > 1) {
+    throw new Error(`多余的参数: ${positionals.slice(1).join(' ')}`);
+  }
+
+  const source = values.source ?? positionals[0] ?? DEFAULT_SOURCE;
+  if (availableSources.length > 0 && !availableSources.includes(source)) {
+    throw new Error(
+      `未配置 source: ${source}。可用来源: ${availableSources.join(', ')}`
+    );
+  }
+
+  console.log(`[app] config=${configPath} source=${source}`);
+  await genClashCfg({
+    configPath,
+    source,
+    miCfg: mihomoConfig(),
+  });
+
+  if (!values.reload) {
+    console.log('[app] 已跳过 mihomo 重载');
+    return;
+  }
+
+  const reloaded = await restartMihomo();
+  if (reloaded) {
     console.log('重载mihomo配置成功！');
+  } else {
+    console.warn('[app] mihomo 重载未成功，请确认内核 API 是否可用');
   }
 }
 
-(async () => {
-  if (false) {
-    await mergeData(getNodesetForUrl(giturl), parseData, outputPath);
-    // ----- test exportData ----------
-    // const rest = await parseData();
-    // await exportData(newpacData, rest);
-    // ----- test exportData ----------
-    // ----- test  reload mihomo config ----------
-    const restartOrNot = await restartMihomo();
-    if (restartOrNot) {
-      console.log('重载mihomo配置成功！');
-    }
-  }
-  if (true) {
-    await genClashCfg();
-    if (!isCI) {
-      await reloadConfig();
-      // await tunOn();
-    }
-  }
-  // ----- test  reload mihomo config ----------
-})();
+main().catch((error) => {
+  console.error(`[app] ${error instanceof Error ? error.message : error}`);
+  process.exitCode = 1;
+});

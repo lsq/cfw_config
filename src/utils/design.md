@@ -6,7 +6,7 @@
 |---|---|
 | 1 | region 分组内置地区确定为 HK、TW、JP、SG、US、KR、UK，其余归 `other` |
 | 2 | YAML 统一用 `js-yaml`，不再安装 `yaml` |
-| 3 | vendor 文件从 `lsq/cfw_config` 同一仓库取，`converter.ts` 保持原样，`pyyaml.ts` 用空桩替换 |
+| 3 | vendor 文件从 `lsq/cfw_config` 同一仓库取；`converter.ts` 允许本项目修复兼容性，`pyyaml.ts` 用空桩替换 |
 | 4 | 许可证不处理，只在 vendor 目录的 README 里注明来源 |
 | 5 | 工具链改为 pnpm，测试回到 vitest，开发期用 tsx 直接跑 TS |
 | 6 | 我自己做的调整：测速延迟不再写进节点字段，改为输出同名 `.report.json`，避免 Clash 内核遇到未知字段报错 |
@@ -54,7 +54,7 @@ Stage 3  test      可用性 + 延迟测试，剔除不可用 → ./output/teste
 │  │  ├─ filename.ts             # name_远程文件名，处理重名
 │  │  └─ index.ts                # 代理轮换 + 直连兜底
 │  ├─ vendor/converter/          # 取自 lsq/cfw_config/utils
-│  │  ├─ converter.ts            # 原样
+│  │  ├─ converter.ts            # vendor 基础上修正 http-opts 数组格式
 │  │  ├─ jsyaml.ts、utils.ts     # 原样
 │  │  ├─ pyyaml.ts               # 空桩
 │  │  ├─ types.d.ts              # IProxyConfig、ConvertResult 等（位置待取文件时确认）

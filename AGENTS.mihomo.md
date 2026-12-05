@@ -10,7 +10,7 @@ CFW 中存在三个节点来源，每个来源对应一个 profile：
 | profile / source | provider 来源 |
 |---|---|
 | `custom` | `config.yaml` 的 `providers` 数组 |
-| `flClashNode` | `genFlclashNode()` 生成的 5 个 provider |
+| `flClashNode` | `generators/flclash.mjs` 调用 `genFlclashNode()` 生成的 5 个 provider |
 | `jiedian` | `jd.yaml`，内容与 `config.yaml.providers` 数组形式相同 |
 
 任意来源都可以选择：
@@ -31,7 +31,8 @@ source + useTested + method(1/2)
 3. method 1 的主配置默认共用 `config.yaml` 中 `providers[].main: true` 的主配置，允许 `sources.<id>.mainConfig` 覆盖。
 4. `useTested` 只有 `true` / `false`，默认 `false`，由每个 source 显式开启。
 5. `parse.js` 可以选择来源，也可以选择在生成前自动运行测速。
-6. `flClashNode` 继续使用 `genFlclashNode()`，不使用 `getFlclashProxies()`。
+6. `flClashNode` 继续使用 `genFlclashNode()`，不使用 `getFlClashProxies()`；
+   通过 `type: module` 的 `generators/flclash.mjs` 包装，不保留内置 `flclash` 类型。
 7. CFW 配置并发更新时，tested 结果库必须支持请求合并、旧任务取消、状态更新和避免半成品。
 
 ## 3. 来源模型
@@ -56,8 +57,10 @@ resolveProxySource(sourceId, overrides) -> {
 来源解析：
 
 - `custom`：读取 `config.yaml.providers`。
-- `flClashNode`：调用 `genFlclashNode()`，把返回的 `fl0..fl4` 作为 provider 数组。
+- `flClashNode`：`type: module`，调用 `generators/flclash.mjs` 的 `generateProviders()`，
+  再由它调用 `genFlclashNode()` 并把返回的 `fl0..fl4` 作为 provider 数组。
 - `jiedian`：读取 `jd.yaml`，校验为 provider 数组，支持 `name`、`type`、`url`、`mode`。
+- `type: module`：动态导入本地模块，调用 `export` 指定的无参函数，返回值按 provider 数组校验。
 
 `parse.js` 调用优先级：
 
@@ -74,8 +77,9 @@ sources:
     useTested: false
 
   flClashNode:
-    type: flclash
-    generator: genFlclashNode
+    type: module
+    module: ./generators/flclash.mjs
+    export: generateProviders
     useTested: false
 
   jiedian:
@@ -86,16 +90,23 @@ sources:
     # method: 2
     # templateset: 1
     # mainConfig: ./downloads/ssrsub_clash.yaml
+
+  generated:
+    type: module
+    module: ./generators/nodes.mjs
+    export: generateProviders
 ```
 
 字段说明：
 
-- `type`：`config` | `flclash` | `file`。
+- `type`：`config` | `file` | `module`。
 - `useTested`：`false`（默认）| `true`。
 - `testBeforeGenerate`：是否在生成配置前先确保该来源的测速结果存在。
 - `method` / `templateset`：可按来源覆盖全局配置。
 - `mainConfig`：method 1 主配置覆盖；未配置时使用共享主配置。
 - `providersFile`：`type: file` 时必填，相对 `config.yaml` 所在目录解析。
+- `module` / `export`：`type: module` 时必填；模块路径相对 `config.yaml` 解析，函数无参并返回 provider 数组。
+  只接受本地文件路径，生成结果与 providers 文件使用同一套校验。
 - 所有 CFW 配置的 nodp、tested、manifest、状态文件都放在 `outputs/{source}/` 下。
 
 ## 5. 目录布局
@@ -142,6 +153,9 @@ const newRaw = await genClashCfg({
 - `name === 'flClashNode'`：source=`flClashNode`。
 - `name === 'jiedian'`：source=`jiedian`。
 - 其他 profile：保持现有 `parseData()` 合并逻辑，不改变。
+
+`parse.js`、`genMihomo.js`、`get_newpac.js`、`githubProxy.js`、`getFastGit.js`、
+`updateUri.js`、`mihomo-sources.js` 均按 ESM 运行；不要改回 `require()` / `module.exports`。
 
 `genClashCfg` 新增选项：
 
@@ -220,7 +234,7 @@ pnpm dev test --source jiedian
 
 - `useTested: false`：
   - `custom` 使用 `config.providers` 生成 `type: http` provider。
-  - `flClashNode` 使用 `genFlclashNode()` 生成 `type: http` provider。
+  - `flClashNode` 通过 `generators/flclash.mjs` 调用 `genFlclashNode()` 生成 `type: http` provider。
   - `jiedian` 使用 `jd.yaml` 生成 `type: http` provider。
 - `useTested: true`：
   - 每个 `*_tested.yaml` 生成 `type: file` provider。
@@ -344,7 +358,7 @@ CFW 可能同时触发多个配置更新，tested 结果库必须满足：
 - `src/tester/manifest.ts`：manifest、hash、原子写入。
 - `src/tester/coordinator.ts`：single-flight、epoch 取消、`.test-status.json`。
 - `src/tester/index.ts`：按文件缓存、快照 staging、manifest 最后提交、扁平文件兼容同步。
-- `genMihomo.js` + `mihomo-sources.cjs`：method 1/2 接入 `source` / `useTested` / `testBeforeGenerate`；
+- `genMihomo.js` + `mihomo-sources.js`：method 1/2 接入 `source` / `useTested` / `testBeforeGenerate`；
   `testBeforeGenerate` 同进程导入 `lib/index.mjs` 调用 `run()`，不再 spawn CLI。
 - `parse.js`：`custom` / `flClashNode` / `jiedian` 路由。
 - `config.yaml` / `jd.yaml`：示例来源配置。

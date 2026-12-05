@@ -1,5 +1,13 @@
 import { load } from 'js-yaml';
 import type { ClashProxy } from '../types';
+import {
+  normalizeProxyForClash,
+  prepareProxyForClash,
+  proxyValidationErrors,
+} from '../proxy-compat';
+import { logger } from '../utils/logger';
+
+export { normalizeProxyForClash, proxyValidationErrors };
 
 function isProxyLike(v: unknown): v is ClashProxy {
   if (!v || typeof v !== 'object') return false;
@@ -23,7 +31,9 @@ function collectProxyList(doc: unknown): unknown[] {
 
   const providers = o['proxy-providers'];
   if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-    for (const provider of Object.values(providers as Record<string, unknown>)) {
+    for (const provider of Object.values(
+      providers as Record<string, unknown>
+    )) {
       if (Array.isArray(provider)) {
         append(provider);
       } else if (provider && typeof provider === 'object') {
@@ -45,19 +55,64 @@ export function looksLikeClashYaml(text: string): boolean {
   );
 }
 
+export interface InvalidClashProxy {
+  name: string;
+  type: string;
+  errors: string[];
+}
+
+export interface ClashYamlParseReport {
+  /** 通过 isProxyLike 的原始节点数 */
+  total: number;
+  /** 清洗、校验后保留的节点 */
+  proxies: ClashProxy[];
+  /** 被丢弃的节点及原因 */
+  invalid: InvalidClashProxy[];
+}
+
+/** 与 parseClashYaml 相同，但额外返回被丢弃节点的明细，供调试脚本使用。 */
+export function parseClashYamlReport(text: string): ClashYamlParseReport {
+  const doc = load(text, { json: true }) as unknown;
+  const list = collectProxyList(doc).filter(isProxyLike);
+  const proxies: ClashProxy[] = [];
+  const invalid: InvalidClashProxy[] = [];
+  for (const p of list) {
+    const proxy = { ...p };
+    proxy.name =
+      proxy.name != null
+        ? String(proxy.name)
+        : `${proxy.type}-${proxy.server}:${proxy.port}`;
+    proxy.server = String(proxy.server);
+    proxy.port = Number(proxy.port);
+    const prepared = prepareProxyForClash(proxy);
+    if (prepared.errors.length > 0) {
+      invalid.push({
+        name: proxy.name,
+        type: proxy.type,
+        errors: prepared.errors,
+      });
+      continue;
+    }
+    proxies.push(prepared.proxy);
+  }
+  return { total: list.length, proxies, invalid };
+}
+
 /**
  * 解析 Clash YAML，取 `proxies`（兼容旧版 `Proxy`、proxy-provider 的 `payload`、根为数组）。
  * 用 json:true 让重复 key 后者覆盖，而不是整个文件解析失败——订阅文件里常见。
  */
 export function parseClashYaml(text: string): ClashProxy[] {
-  const doc = load(text, { json: true }) as unknown;
-  const list = collectProxyList(doc);
-  if (list.length === 0) return [];
-  return list.filter(isProxyLike).map((p) => {
-    const proxy = { ...p };
-    proxy.name = proxy.name != null ? String(proxy.name) : `${proxy.type}-${proxy.server}:${proxy.port}`;
-    proxy.server = String(proxy.server);
-    proxy.port = Number(proxy.port);
-    return proxy;
-  });
+  const report = parseClashYamlReport(text);
+  if (report.invalid.length > 0) {
+    const examples = report.invalid
+      .slice(0, 3)
+      .map((item) => `${item.name} (${item.type}: ${item.errors.join(', ')})`);
+    logger.warn(
+      `[parse] 跳过 ${report.invalid.length} 个缺少必填字段的节点: ` +
+        examples.join('; ') +
+        (report.invalid.length > 3 ? ' ...' : '')
+    );
+  }
+  return report.proxies;
 }

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 import type { ZodError } from 'zod';
 import {
@@ -8,19 +9,12 @@ import {
   type Provider,
   type Source,
 } from '../config/schema';
-import { genFlclashNode } from '../utils/fetchFlclashnode';
 
 export const DEFAULT_SOURCE_ID = 'custom';
 
-export interface FlclashProvider {
-  name: string;
-  type: string;
-  url: string[];
-}
-
 export interface ResolveSourceDeps {
-  /** 测试注入；默认调用 genFlclashNode() */
-  genFlclash?: () => Promise<FlclashProvider[]>;
+  /** 测试注入；参数是已解析的本地模块绝对路径 */
+  importModule?: (file: string) => Promise<Record<string, unknown>>;
 }
 
 export interface ResolvedSource {
@@ -39,11 +33,15 @@ const implicitCustom = (): Source => ({
   testBeforeGenerate: false,
 });
 
-function formatZodError(error: ZodError, file: string): string {
+function formatZodError(
+  error: ZodError,
+  file: string,
+  title = 'providers 文件校验失败'
+): string {
   const lines = error.issues.map(
     (issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`
   );
-  return `providers 文件校验失败 ${file}\n${lines.join('\n')}`;
+  return `${title} ${file}\n${lines.join('\n')}`;
 }
 
 export function validateSourceId(id: string): string {
@@ -95,18 +93,60 @@ export async function loadProvidersFile(file: string): Promise<Provider[]> {
   }
 }
 
-async function flclashProviders(deps: ResolveSourceDeps): Promise<Provider[]> {
-  const generated = await (deps.genFlclash?.() ?? genFlclashNode(undefined));
-  if (generated.length === 0) {
-    throw new Error('genFlclashNode() 未返回任何 provider');
+async function moduleProviders(
+  setting: Source,
+  sourceId: string,
+  deps: ResolveSourceDeps
+): Promise<Provider[]> {
+  if (!setting.module) {
+    throw new Error(`source ${sourceId} 未配置 module`);
   }
-  const providers = generated.map((item) => ({
-    name: item.name,
-    type: item.type === 'base64' ? 'base64' : 'yaml',
-    url: item.url,
-    mode: 'normal' as const,
-  }));
-  return ProviderListSchema.parse(providers);
+  if (!setting.export) {
+    throw new Error(`source ${sourceId} 未配置 export`);
+  }
+
+  const moduleFile = path.resolve(setting.module);
+  let imported: Record<string, unknown>;
+  try {
+    imported = deps.importModule
+      ? await deps.importModule(moduleFile)
+      : await import(pathToFileURL(moduleFile).href);
+  } catch (error) {
+    throw new Error(
+      `source ${sourceId} 无法加载模块 ${moduleFile}: ${(error as Error).message}`
+    );
+  }
+
+  const generator = imported[setting.export];
+  if (typeof generator !== 'function') {
+    throw new Error(
+      `source ${sourceId} 模块 ${moduleFile} 未导出函数: ${setting.export}`
+    );
+  }
+
+  let generated: unknown;
+  try {
+    generated = await generator();
+  } catch (error) {
+    throw new Error(
+      `source ${sourceId} 模块 ${setting.export}() 执行失败: ${(error as Error).message}`
+    );
+  }
+
+  try {
+    return ProviderListSchema.parse(generated);
+  } catch (error) {
+    if ((error as ZodError).issues) {
+      throw new Error(
+        formatZodError(
+          error as ZodError,
+          `${moduleFile}#${setting.export}()`,
+          'providers 生成结果校验失败'
+        )
+      );
+    }
+    throw error;
+  }
 }
 
 export async function resolveProviderSource(
@@ -120,8 +160,8 @@ export async function resolveProviderSource(
   let providers: Provider[];
   if (setting.type === 'config') {
     providers = config.providers;
-  } else if (setting.type === 'flclash') {
-    providers = await flclashProviders(deps);
+  } else if (setting.type === 'module') {
+    providers = await moduleProviders(setting, sourceId, deps);
   } else {
     if (!setting.providersFile) {
       throw new Error(`source ${sourceId} 未配置 providersFile`);

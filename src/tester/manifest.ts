@@ -55,8 +55,6 @@ export function testConfigHash(config: Config): string {
       timeout: config.test.timeout,
       concurrency: config.test.concurrency,
       cacheFingerprint: config.test.cacheFingerprint,
-      mihomoPath: config.test.mihomoPath,
-      mihomoPaths: config.test.mihomoPaths,
       groupBy: config.group.by,
     })
   );

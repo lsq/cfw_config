@@ -1,9 +1,14 @@
-const fs = require('node:fs/promises');
-const path = require('node:path');
-const { webcrack } = require('@bratel/webcrack');
-const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
-const axiosN = require('axios');
-const xpath = require('xpath');
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { webcrack } from '@bratel/webcrack';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
+import axiosN from 'axios';
+import xpath from 'xpath';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const amazoneUrl =
   'https://alvin9999.com/v2ray%e5%85%8d%e8%b4%b9%e8%b4%a6%e5%8f%b7';

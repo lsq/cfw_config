@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Config } from '../src/config/schema';
+import { DEFAULT_INCREMENTAL, type Config } from '../src/config/schema';
 import { writeNodpMeta } from '../src/dedupe/meta';
 import { readProxyFile, writeProxyFile } from '../src/output';
 import { testProxies } from '../src/tester';
@@ -54,6 +54,7 @@ function makeConfig(dir: string, overrides: ConfigOverrides = {}): Config {
       },
     ],
     sources: {},
+    incremental: DEFAULT_INCREMENTAL,
     group: { by: 'provider' },
     test: {
       engine: 'tcp',
@@ -73,7 +74,14 @@ function makeConfig(dir: string, overrides: ConfigOverrides = {}): Config {
 }
 
 function proxy(name: string, port: number): ClashProxy {
-  return { name, type: 'ss', server: '127.0.0.1', port, password: 'p' };
+  return {
+    name,
+    type: 'ss',
+    server: '127.0.0.1',
+    port,
+    cipher: 'aes-128-gcm',
+    password: 'p',
+  };
 }
 
 async function writeNodp(
@@ -269,7 +277,7 @@ describe('Stage 3 per-file test cache', () => {
     expect(second.files[0]?.cached).toBe(false);
   });
 
-  it('mihomo 路径等测速配置变化会使文件缓存失效', async () => {
+  it('mihomo 路径变化不影响文件缓存', async () => {
     const dir = await tempDir();
     const config = makeConfig(dir);
     await writeNodp(config, 'a', [proxy('a1', 1001)]);
@@ -278,7 +286,20 @@ describe('Stage 3 per-file test cache', () => {
     testWithTcp.mockClear();
     config.test.mihomoPath = '/other/mihomo';
     const second = await testProxies(config);
-    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    expect(testWithTcp).not.toHaveBeenCalled();
+    expect(second.files[0]?.cached).toBe(true);
+  });
+
+  it('并发数变化会使文件缓存失效，但复用节点缓存', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    testWithTcp.mockClear();
+    config.test.concurrency = 4;
+    const second = await testProxies(config);
+    expect(testWithTcp).not.toHaveBeenCalled();
     expect(second.files[0]?.cached).toBe(false);
   });
 
@@ -310,9 +331,16 @@ describe('Stage 3 per-file test cache', () => {
 
     expect(testWithTcp).toHaveBeenCalledTimes(1);
     const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
-    expect(tested.map((p) => p.name)).toEqual(['b1', 'b2']);
+    expect(tested.map((p) => p.name)).toEqual(['b2']);
     expect(second.files.find((f) => f.key === 'a')?.cached).toBe(true);
     expect(second.files.find((f) => f.key === 'b')?.cached).toBe(false);
+    expect(
+      (
+        await readProxyFile(
+          path.join(config.outputDir, 'tested', 'b_tested.yaml')
+        )
+      ).map((item) => item.name)
+    ).toEqual(['b1', 'b2']);
   });
 
   it('缓存过期、配置变化或产物缺失时重新测速', async () => {
@@ -425,6 +453,127 @@ describe('Stage 3 per-file test cache', () => {
     expect(summary.files[0]?.cached).toBe(false);
     expect(testWithTcp).toHaveBeenCalledTimes(1);
     expect((await readCache(dir)).a?.total).toBe(1);
+  });
+});
+
+describe('Stage 3 node-level test cache', () => {
+  it('同一文件新增节点时只测新节点并复用旧节点结果', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    const first = await testProxies(config);
+    expect(first.files[0]?.cached).toBe(false);
+
+    testWithTcp.mockClear();
+    await writeNodp(config, 'a', [proxy('a1', 1001), proxy('a2', 1002)]);
+    const second = await testProxies(config);
+
+    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
+    expect(tested.map((p) => p.name)).toEqual(['a2']);
+    expect(second.files[0]).toMatchObject({
+      key: 'a',
+      total: 2,
+      ok: 2,
+      cached: false,
+    });
+    expect(
+      (
+        await readProxyFile(
+          path.join(config.outputDir, 'tested', 'a_tested.yaml')
+        )
+      ).map((item) => item.name)
+    ).toEqual(['a1', 'a2']);
+  });
+
+  it('单个节点配置变化只重测该节点', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001), proxy('a2', 1002)]);
+    await testProxies(config);
+
+    testWithTcp.mockClear();
+    await writeNodp(config, 'a', [proxy('a1', 1001), proxy('a2', 2002)]);
+    const second = await testProxies(config);
+
+    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
+    expect(tested.map((p) => p.name)).toEqual(['a2']);
+    expect(second.files[0]).toMatchObject({ total: 2, ok: 2 });
+    expect(
+      (
+        await readProxyFile(
+          path.join(config.outputDir, 'tested', 'a_tested.yaml')
+        )
+      ).map((item) => item.name)
+    ).toEqual(['a1', 'a2']);
+  });
+
+  it('force 同时绕过节点级缓存', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    testWithTcp.mockClear();
+    await writeNodp(config, 'a', [proxy('a1', 1001), proxy('a2', 1002)]);
+    const forced = await testProxies(config, { force: true });
+
+    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
+    expect(tested.map((p) => p.name)).toEqual(['a1', 'a2']);
+    expect(forced.files[0]?.cached).toBe(false);
+  });
+
+  it('URL 或超时变化会清空节点缓存', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    const mutations: Array<() => void> = [
+      () => {
+        config.test.url = 'https://test.example/205';
+      },
+      () => {
+        config.test.timeout = 200;
+      },
+    ];
+
+    for (const mutate of mutations) {
+      testWithTcp.mockClear();
+      mutate();
+      const summary = await testProxies(config);
+
+      expect(summary.files[0]?.cached).toBe(false);
+      expect(testWithTcp).toHaveBeenCalledTimes(1);
+      const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
+      expect(tested.map((p) => p.name)).toEqual(['a1']);
+    }
+  });
+
+  it('mihomo 路径变化不会清空节点缓存', async () => {
+    const dir = await tempDir();
+    const config = makeConfig(dir);
+    await writeNodp(config, 'a', [proxy('a1', 1001)]);
+    await testProxies(config);
+
+    config.test.mihomoPath = '/other/mihomo';
+    await writeNodp(config, 'a', [proxy('a1', 1001), proxy('a2', 1002)]);
+    testWithTcp.mockClear();
+    const second = await testProxies(config);
+
+    expect(second.files[0]?.cached).toBe(false);
+    expect(testWithTcp).toHaveBeenCalledTimes(1);
+    const tested = testWithTcp.mock.calls[0]?.[0] as ClashProxy[];
+    expect(tested.map((p) => p.name)).toEqual(['a2']);
+    expect(
+      (
+        await readProxyFile(
+          path.join(config.outputDir, 'tested', 'a_tested.yaml')
+        )
+      ).map((item) => item.name)
+    ).toEqual(['a1', 'a2']);
   });
 });
 

@@ -1,5 +1,5 @@
-const axios = require('axios');
-const { fetchProxyList } = require('./getFastGit');
+import axios from 'axios';
+import { fetchProxyList } from './getFastGit.js';
 
 // https://github.akams.cn
 // https://github.com/hubporg/ghproxy-next/tree/main
@@ -179,7 +179,7 @@ async function getFastestProxy() {
   return result;
 }
 
-module.exports = {
+export {
   checkProxy,
   getProxyWithFallback,
   getFastestProxy,

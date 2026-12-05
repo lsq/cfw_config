@@ -1,17 +1,19 @@
-const fsA = require('node:fs/promises');
-// const os = require('node:os');
-const path = require('node:path');
-const { env } = require('node:process');
-const yaml = require('js-yaml');
-const lds = require('lodash');
-const { genClashCfg } = require('./genMihomo');
-// 修正：引入标准的 Error 类，不需要从 console 引入
-const {
+import * as fsA from 'node:fs/promises';
+import path from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import yaml from 'js-yaml';
+import lds from 'lodash';
+import { genClashCfg } from './genMihomo.js';
+import {
   parseData,
   exportData,
   updateUrl,
   fileExists,
-} = require('./get_newpac');
+} from './get_newpac.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const newpacData = path.join(__dirname, 'newpac.yaml');
 const rootyml = path.join(__dirname, '..', 'newpac.yaml');
@@ -59,6 +61,8 @@ async function writeOutPut(num) {
   try {
     console.log('🚀 开始更新ssrhub节点配置...');
     const ssrContents = await genClashCfg({
+      source: 'custom',
+      configPath: path.join(__dirname, 'config.yaml'),
       miCfg: path.join(__dirname, 'ssrhub.yaml'),
     });
     if (!ssrContents) {

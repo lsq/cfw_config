@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { parseNodeTestCacheEntry, type NodeTestCacheEntry } from './node-cache';
 import type { Engine } from './types';
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 let tmpSequence = 0;
 
 export interface TestCacheEntry {
@@ -29,6 +30,14 @@ export interface TestCacheEntry {
 interface TestCacheFile {
   version: number;
   files: Record<string, TestCacheEntry>;
+  nodes: Record<string, NodeTestCacheEntry>;
+  nodeTestHash?: string;
+}
+
+export interface TestCacheData {
+  files: Map<string, TestCacheEntry>;
+  nodes: Map<string, NodeTestCacheEntry>;
+  nodeTestHash?: string;
 }
 
 export function testCacheFile(dir: string): string {
@@ -99,16 +108,14 @@ function parseEntry(value: unknown): TestCacheEntry | null {
   };
 }
 
-export async function loadTestCache(
-  dir: string
-): Promise<Map<string, TestCacheEntry>> {
+export async function loadTestCache(dir: string): Promise<TestCacheData> {
   const file = testCacheFile(dir);
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return new Map();
+      return { files: new Map(), nodes: new Map() };
     }
     throw error;
   }
@@ -123,7 +130,9 @@ export async function loadTestCache(
   if (
     !isRecord(data) ||
     data.version !== CACHE_VERSION ||
-    !isRecord(data.files)
+    !isRecord(data.files) ||
+    (data.nodes !== undefined && !isRecord(data.nodes)) ||
+    (data.nodeTestHash !== undefined && typeof data.nodeTestHash !== 'string')
   ) {
     throw new Error(`测速缓存格式不受支持: ${file}`);
   }
@@ -133,17 +142,32 @@ export async function loadTestCache(
     const entry = parseEntry(value);
     if (entry) entries.set(key, entry);
   }
-  return entries;
+  const nodes = new Map<string, NodeTestCacheEntry>();
+  for (const [key, value] of Object.entries(data.nodes ?? {})) {
+    const entry = parseNodeTestCacheEntry(value);
+    if (entry) nodes.set(key, entry);
+  }
+  return {
+    files: entries,
+    nodes,
+    ...(typeof data.nodeTestHash === 'string'
+      ? { nodeTestHash: data.nodeTestHash }
+      : {}),
+  };
 }
 
 export async function saveTestCache(
   dir: string,
-  entries: Map<string, TestCacheEntry>
+  cache: TestCacheData
 ): Promise<void> {
   const file = testCacheFile(dir);
   const data: TestCacheFile = {
     version: CACHE_VERSION,
-    files: Object.fromEntries(entries),
+    files: Object.fromEntries(cache.files),
+    nodes: Object.fromEntries(cache.nodes),
+    ...(cache.nodeTestHash !== undefined
+      ? { nodeTestHash: cache.nodeTestHash }
+      : {}),
   };
   const text = `${JSON.stringify(data, null, 2)}\n`;
   await mkdir(dir, { recursive: true });

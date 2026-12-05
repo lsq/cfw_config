@@ -33,7 +33,13 @@
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",
+    "incremental": "tsx src/cli.ts incremental",
+    "report:jiedian": "node scripts/incremental-report.mjs",
+    "stats:sources": "node scripts/source-stats.mjs",
+    "compare:l2": "node scripts/compare-l2-group-vs-single.mjs",
     "build": "node scripts/run-with-rolldown-binding.mjs node_modules/tsdown/dist/run.mjs",
+    "check:nodp": "node scripts/check-nodp.mjs",
+    "generate:jd": "node scripts/generate-jd-from-nodes-data.mjs",
     "preinstall": "npx only-allow pnpm",
     "lint": "eslint",
     "lint:fix": "eslint . --ext .jsx --ext .js --ext .tsx --ext .ts --cache --fix",

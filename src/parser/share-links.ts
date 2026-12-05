@@ -1,7 +1,7 @@
 import { load } from 'js-yaml';
 import type { ClashProxy } from '../types';
 import { logger } from '../utils/logger';
-// converter.ts 来自 lsq/cfw_config（运行 `pnpm vendor` 获取），保持原样。
+// converter.ts 来自 lsq/cfw_config（运行 `pnpm vendor` 获取），本项目已修正 http-opts 兼容性。
 import { linkToClash, tryDecodeBase64SubscriptionLinks } from '../utils/converter';
 import { looksLikeClashYaml, parseClashYaml } from './yaml';
 

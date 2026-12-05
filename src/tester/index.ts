@@ -13,10 +13,18 @@ import {
   saveTestCache,
   testCacheAge,
   testCacheFile,
+  type TestCacheData,
   type TestCacheEntry,
 } from './cache';
 import { MIHOMO_TEST_CONFIG, testWithMihomo, type MihomoDeps } from './mihomo';
 import { resolveMihomoBinary } from './mihomo-binary';
+import {
+  nodeCacheAge,
+  nodeCacheKey,
+  nodeEntry,
+  nodeResult,
+  nodeTestHash,
+} from './node-cache';
 import { testWithTcp } from './tcp';
 import type { Engine, TestResult } from './types';
 import {
@@ -33,6 +41,10 @@ export type { Engine, TestResult } from './types';
 export interface TestOptions {
   /** 覆盖 config.test.engine */
   engine?: Engine;
+  /** 覆盖本次测速并发数（增量测速映射到 incremental.l2.concurrency） */
+  concurrency?: number;
+  /** 覆盖本次测速超时（增量测速映射到 incremental.l2.timeoutMs） */
+  timeout?: number;
   /** 忽略 Stage 3 测速缓存，强制重新测试 */
   force?: boolean;
   /** 测试注入：mihomo 的 spawn/spawnSync/fetch 和启动超时 */
@@ -72,6 +84,8 @@ interface NodpInput {
   bypass: ClashProxy[];
   fingerprint?: string;
   providerModesHash: string;
+  /** 文件级缓存已过期：整文件重测，不复用节点级缓存 */
+  fileExpired: boolean;
 }
 
 interface CachedFile {
@@ -203,13 +217,20 @@ async function cleanupOrphanFiles(
 }
 
 function cleanupOrphanCache(
-  cache: Map<string, TestCacheEntry>,
-  keys: Set<string>
+  cache: TestCacheData,
+  fileKeys: Set<string>,
+  nodeKeys: Set<string>
 ): boolean {
   let dirty = false;
-  for (const key of [...cache.keys()]) {
-    if (!keys.has(key)) {
-      cache.delete(key);
+  for (const key of [...cache.files.keys()]) {
+    if (!fileKeys.has(key)) {
+      cache.files.delete(key);
+      dirty = true;
+    }
+  }
+  for (const key of [...cache.nodes.keys()]) {
+    if (!nodeKeys.has(key)) {
+      cache.nodes.delete(key);
       dirty = true;
     }
   }
@@ -218,7 +239,7 @@ function cleanupOrphanCache(
 
 async function persistCacheIfNeeded(
   testedDir: string,
-  cache: Map<string, TestCacheEntry>,
+  cache: TestCacheData,
   interval: number,
   dirty: boolean
 ): Promise<void> {
@@ -390,7 +411,9 @@ async function runTestProxies(
   );
   logger.info(`[test] 配置: ${JSON.stringify(configSnapshot)}`);
 
-  let cache = new Map<string, TestCacheEntry>();
+  let cache: TestCacheData = { files: new Map(), nodes: new Map() };
+  const nodeHash = nodeTestHash(t);
+  let nodesDirty = false;
   if (interval > 0) {
     try {
       cache = await loadTestCache(testedDir);
@@ -400,6 +423,11 @@ async function runTestProxies(
         () => undefined
       );
     }
+  }
+  if (interval > 0 && cache.nodeTestHash !== nodeHash) {
+    if (cache.nodes.size > 0) cache.nodes.clear();
+    cache.nodeTestHash = nodeHash;
+    nodesDirty = true;
   }
 
   let nodpMeta: NodpMeta = {};
@@ -423,6 +451,7 @@ async function runTestProxies(
   }
 
   const inputs: NodpInput[] = [];
+  const currentNodeKeys = new Set<string>();
   for (const name of names) {
     const key = name.slice(0, -'_nodp.yaml'.length);
     const text = await readFile(path.join(nodpDir, name), 'utf8');
@@ -432,6 +461,7 @@ async function runTestProxies(
     const bypass: ClashProxy[] = [];
     let unused = 0;
     for (const proxy of proxies) {
+      currentNodeKeys.add(nodeCacheKey(proxy));
       const provider = providerByNode?.[proxy.name];
       const mode = provider
         ? (modeByProvider.get(provider) ?? 'normal')
@@ -455,6 +485,7 @@ async function runTestProxies(
         providerByNode,
         modeByProvider
       ),
+      fileExpired: false,
     });
   }
 
@@ -465,8 +496,8 @@ async function runTestProxies(
     throwIfAborted(options.signal);
     await writeManifest(testedDir, config, options, []);
     await cleanupOrphanFiles(testedDir, new Set());
-    const dirty = cleanupOrphanCache(cache, new Set());
-    await persistCacheIfNeeded(testedDir, cache, interval, dirty);
+    const dirty = cleanupOrphanCache(cache, new Set(), new Set());
+    await persistCacheIfNeeded(testedDir, cache, interval, dirty || nodesDirty);
     return { engine: requestedEngine, files: [] };
   }
 
@@ -474,8 +505,12 @@ async function runTestProxies(
   const stale: NodpInput[] = [];
 
   for (const input of inputs) {
-    const entry = cache.get(input.key);
+    const entry = cache.files.get(input.key);
     let ageMs: number | null = null;
+    let fileExpired =
+      Boolean(entry) &&
+      interval > 0 &&
+      (now - entry!.at < 0 || now - entry!.at >= interval);
 
     if (entry && !options.force) {
       ageMs = testCacheAge(entry, {
@@ -497,15 +532,17 @@ async function runTestProxies(
         );
         if (!(await fileExists(yamlPath)) || !(await fileExists(reportPath))) {
           ageMs = null;
+          fileExpired = true;
         }
       }
+      if (entry.requestedEngine !== requestedEngine) fileExpired = true;
     }
 
     if (entry && ageMs !== null) {
       cachedByKey.set(input.key, { entry, ageMs });
     } else {
-      stale.push(input);
-      cache.delete(input.key);
+      stale.push({ ...input, fileExpired });
+      cache.files.delete(input.key);
     }
   }
 
@@ -537,8 +574,8 @@ async function runTestProxies(
       logger.info('[test] 全部命中缓存，保留现有 tested manifest 时间');
     }
     await cleanupOrphanFiles(testedDir, keys);
-    const dirty = cleanupOrphanCache(cache, keys);
-    await persistCacheIfNeeded(testedDir, cache, interval, dirty);
+    const dirty = cleanupOrphanCache(cache, keys, currentNodeKeys);
+    await persistCacheIfNeeded(testedDir, cache, interval, dirty || nodesDirty);
     throwIfAborted(options.signal);
     return {
       engine: requestedEngine,
@@ -546,7 +583,10 @@ async function runTestProxies(
     };
   }
 
-  const staleNormalProxies = stale.flatMap((input) => input.normal);
+  const staleNormalCount = stale.reduce(
+    (total, input) => total + input.normal.length,
+    0
+  );
   const staleBypassed = stale.reduce(
     (total, input) => total + input.bypass.length,
     0
@@ -554,7 +594,7 @@ async function runTestProxies(
   throwIfAborted(options.signal);
   let runEngine: Engine = requestedEngine;
   let mihomoBinary: string | undefined;
-  if (staleNormalProxies.length > 0 && runEngine === 'mihomo') {
+  if (staleNormalCount > 0 && runEngine === 'mihomo') {
     const selected = resolveMihomoBinary(t, { deps: options.mihomoDeps });
     if (selected) {
       mihomoBinary = selected.binary;
@@ -568,19 +608,60 @@ async function runTestProxies(
     }
   }
 
+  const nodeCacheAllowed = interval > 0 && !options.force;
+  const cachedNodeResults = new Map<string, TestResult>();
+  const pendingNodes = new Map<string, ClashProxy>();
+  let nodeCacheHits = 0;
+  if (nodeCacheAllowed) {
+    for (const input of stale) {
+      if (input.fileExpired) continue;
+      for (const proxy of input.normal) {
+        const key = nodeCacheKey(proxy);
+        const entry = cache.nodes.get(key);
+        if (
+          entry &&
+          nodeCacheAge(entry, {
+            now,
+            interval,
+            engine: runEngine,
+          }) !== null
+        ) {
+          cachedNodeResults.set(key, nodeResult(entry));
+          nodeCacheHits++;
+        } else {
+          pendingNodes.set(key, proxy);
+        }
+      }
+    }
+    for (const input of stale) {
+      if (!input.fileExpired) continue;
+      for (const proxy of input.normal) {
+        pendingNodes.set(nodeCacheKey(proxy), proxy);
+      }
+    }
+  } else {
+    for (const input of stale) {
+      for (const proxy of input.normal) {
+        pendingNodes.set(nodeCacheKey(proxy), proxy);
+      }
+    }
+  }
+  const pendingList = [...pendingNodes.values()];
+
   logger.info(
-    `[test] engine=${runEngine}，缓存命中 ${cachedByKey.size} 个文件，` +
-      `需测速 ${stale.length} 个文件 / ${staleNormalProxies.length} 个节点，` +
+    `[test] engine=${runEngine}，文件缓存命中 ${cachedByKey.size} 个文件，` +
+      `需测速 ${stale.length} 个文件 / ${staleNormalCount} 个节点` +
+      `（节点缓存命中 ${nodeCacheHits}，实际测速 ${pendingList.length}），` +
       `bypass ${staleBypassed} 个节点`
   );
 
   let results: TestResult[] = [];
-  if (staleNormalProxies.length > 0) {
+  if (pendingList.length > 0) {
     try {
       if (runEngine === 'mihomo') {
         try {
           results = await testWithMihomo(
-            staleNormalProxies,
+            pendingList,
             {
               ...t,
               mihomoPath: mihomoBinary!,
@@ -599,13 +680,13 @@ async function runTestProxies(
             `[test] mihomo 测试失败，降级为 TCP 探测: ${errorMessage(e)}`
           );
           runEngine = 'tcp';
-          results = await tcpTest(staleNormalProxies, {
+          results = await tcpTest(pendingList, {
             ...t,
             signal: options.signal,
           });
         }
       } else {
-        results = await tcpTest(staleNormalProxies, {
+        results = await tcpTest(pendingList, {
           ...t,
           signal: options.signal,
         });
@@ -619,13 +700,19 @@ async function runTestProxies(
       }
       throw e;
     }
+  } else if (staleNormalCount > 0) {
+    logger.info('[test] 全部节点命中节点级缓存，不启动测速引擎');
   } else {
     logger.info('[test] 本次仅有 skipTest 节点，不启动测速引擎');
   }
 
+  const freshNodeResults = new Map<string, TestResult>();
+  [...pendingNodes.keys()].forEach((key, index) => {
+    freshNodeResults.set(key, results[index]!);
+  });
+
   const freshByKey = new Map<string, FreshFile>();
   const at = Date.now();
-  let offset = 0;
   let skippedTotal = 0;
   const snapshot = snapshotId(options);
   const snapshotDir = path.join(testedDir, '.snapshots', snapshot);
@@ -637,12 +724,14 @@ async function runTestProxies(
 
     for (const input of stale) {
       throwIfAborted(options.signal);
-      const rs = results.slice(offset, offset + input.normal.length);
-      offset += input.normal.length;
-      const normalRows = input.normal.map((proxy, i) => ({
-        proxy,
-        result: rs[i]!,
-      }));
+      const normalRows = input.normal.map((proxy) => {
+        const key = nodeCacheKey(proxy);
+        const result = freshNodeResults.get(key) ?? cachedNodeResults.get(key);
+        if (!result) {
+          throw new Error(`缺少节点测速结果: ${proxy.name}`);
+        }
+        return { proxy, result };
+      });
       const good = normalRows
         .filter((row) => row.result.ok)
         .sort(
@@ -714,7 +803,7 @@ async function runTestProxies(
         ok,
         bypassed,
       });
-      cache.set(input.key, {
+      cache.files.set(input.key, {
         at,
         requestedEngine,
         engine: runEngine,
@@ -734,6 +823,11 @@ async function runTestProxies(
           `（测速 ${good.length}/${tested}，bypass ${bypassed}）`
       );
     }
+
+    for (const [key, result] of freshNodeResults) {
+      cache.nodes.set(key, nodeEntry(at, runEngine, result));
+    }
+    if (freshNodeResults.size > 0) nodesDirty = true;
 
     for (const input of inputs) {
       if (!cachedByKey.has(input.key)) continue;
@@ -806,12 +900,12 @@ async function runTestProxies(
 
     await cleanupOrphanFiles(testedDir, keys);
     await cleanupSnapshots(testedDir, snapshot);
-    const dirty = cleanupOrphanCache(cache, keys);
+    const dirty = cleanupOrphanCache(cache, keys, currentNodeKeys);
     await persistCacheIfNeeded(
       testedDir,
       cache,
       interval,
-      interval > 0 || dirty
+      interval > 0 || dirty || nodesDirty
     );
     throwIfAborted(options.signal);
 

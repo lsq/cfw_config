@@ -3,32 +3,93 @@ templateset: 1 # 采用模板策略时，采用哪个模板, 可以是字符串�
 githubProxyConfig: ./githubProxy.yaml
 downloadDir: ./downloads
 outputDir: ./outputs
-downloadUpdateInterval: 3600000 # providers 下载文件在 60 分钟内复用；0 表示每次重新下载
-updateInterval: 600000 # Stage 3 节点测速结果在 10 分钟内复用；0 表示每次都测
+downloadUpdateInterval: 3600000 # providers 下载文件在1小时内复用；0 表示每次重新下载
+updateInterval: 18000000 # tested 快照在 5 小时内直接复用；0 表示每次生成配置前都重新测速
+
+# 增量测速库（读取 outputs/{source}/nodp/*_nodp.yaml，执行 L0 → L1 → L2）
+incremental:
+  # inputDir / storeDir / outputDir 省略时按 source 推导：
+  #   outputs/{source}/nodp
+  #   outputs/{source}/incremental
+  #   outputs/{source}/incremental/available
+  scheduler:
+    sampleRatio: 0.08
+    fullRunEveryHours: 24
+    goneAfterDays: 7
+    resultTtlHours: 12
+  l0:
+    enabled: true
+    concurrency: 100
+  l1:
+    # off：全部直接进 L2；advisory：L1 只提供顺序提示，不淘汰；strict：L1 失败直接淘汰
+    mode: off
+    concurrency: 800
+    timeoutMs: 1500
+  l2:
+    enabled: true
+    url: http://www.gstatic.com/generate_204
+    timeoutMs: 5000
+    concurrency: 200
+    instances: 2
+    batchSize: 800
+    groupDelay: true
+    groupDelayTimeoutMs: 120000
+    groupDelayFallback: false # group 未返回结果/整批超时时，用逐节点接口确认
+    unifiedDelay: true
+    logLevel: silent
+    # 测速专用 DNS；不继承 config.fix.dns，也不使用本机系统 DNS
+    dns:
+      enable: true
+      ipv6: true
+      use-hosts: true
+      default-nameserver:
+        - tls://223.5.5.5
+        - tls://119.29.29.29
+      nameserver:
+        - https://doh.pub/dns-query
+        - https://dns.alidns.com/dns-query
+      proxy-server-nameserver:
+        - https://doh.pub/dns-query
+        - https://dns.alidns.com/dns-query
+  guard:
+    canaryCount: 15
+    canaryFailThreshold: 0.5
+    driftFailureThreshold: 0.2
+    retryTimeoutMs: 5000
+  scoring:
+    # latency：L2 默认，缺失速度时对 stability/delay 权重重归一化
+    # balanced：stability 0.4 + speed 0.3 + delay 0.3
+    # speed：L3 档，速度缺失时回退 latency
+    profile: latency
 
 sources:
   custom:
     type: config
     useTested: false
   flClashNode:
-    type: flclash
-    generator: genFlclashNode
+    type: module
+    module: ./generators/flclash.mjs
+    export: generateProviders
     useTested: false
   jiedian:
     type: file
     providersFile: ./jd.yaml
-    useTested: false
-    testBeforeGenerate: false
+    useTested: true
+    testBeforeGenerate: true
+  # generated:
+  #   type: module
+  #   module: ./generators/nodes.mjs
+  #   export: generateProviders
 
 group:
-  by: provider              # provider（默认） | region | type
+  by: provider # provider（默认） | region | type
   # regionRules:            # 可选，覆盖或扩展内置正则
   #   HK: "香港|HK|Hong ?Kong"
 
 test:
-  engine: mihomo            # mihomo | tcp
-  mihomoPath: ./downloads/mihomo.exe        # 找不到则降级 tcp 并提示
-  mihomoPaths:              # 优先按当前系统数组顺序查找，都不可用时再回退 mihomoPath / PATH
+  engine: mihomo # mihomo | tcp
+  mihomoPath: ./downloads/mihomo.exe # 找不到则降级 tcp 并提示
+  mihomoPaths: # 优先按当前系统数组顺序查找，都不可用时再回退 mihomoPath / PATH
     windows:
       - ./downloads/mihomo.exe
     linux:
@@ -36,7 +97,7 @@ test:
       - ./downloads/mihomo
   url: https://www.gstatic.com/generate_204
   timeout: 5000
-  concurrency: 50
+  concurrency: 200
   cacheFingerprint: true # 用 _nodp.yaml 内容 fingerprint 判断测速缓存是否失效；false 时只看时间和测速配置
 
 fileName:
@@ -74,7 +135,7 @@ providers:
   #   main: true
   - name: newpac
     type: yaml
-    mode: normal              # normal（默认） | skipTest | unused
+    mode: normal # normal（默认） | skipTest | unused
     url:
       - https://gh-proxy.com/raw.githubusercontent.com/YouAreHuman/updatePac/master/newpac.yaml
   - name: xrayvip

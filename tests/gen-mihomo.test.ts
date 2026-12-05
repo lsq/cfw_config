@@ -1,8 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import axios from 'axios';
 import { load } from 'js-yaml';
 import {
   afterAll,
@@ -14,53 +13,18 @@ import {
   vi,
 } from 'vitest';
 import { hashFile, hashText } from '../src/tester/manifest';
+import * as mihomoSources from '../mihomo-sources.js';
 
-const require = createRequire(import.meta.url);
-const Module = require('node:module') as {
-  _extensions: Record<
-    string,
-    (
-      module: { _compile(code: string, filename: string): void },
-      filename: string
-    ) => void
-  >;
-};
-const projectRoot = path.resolve(__dirname, '..');
-const defaultJsLoader = Module._extensions['.js'];
-const cjsLoader = (
-  module: { _compile(code: string, filename: string): void },
-  filename: string
-): void => {
-  const isProjectCjs =
-    filename.startsWith(projectRoot) &&
-    !filename.includes(`${path.sep}node_modules${path.sep}`) &&
-    !filename.includes(`${path.sep}src${path.sep}`) &&
-    !filename.includes(`${path.sep}tests${path.sep}`);
-  if (isProjectCjs) {
-    module._compile(readFileSync(filename, 'utf8'), filename);
-    return;
-  }
-  defaultJsLoader(module, filename);
-};
-Module._extensions['.js'] = cjsLoader;
-const axios = require('axios') as {
-  get: (url: string, options?: unknown) => Promise<{ data: string }>;
-};
-const githubProxy = require('../githubProxy') as {
-  getFastestProxy: () => Promise<{ success: boolean; source: string }>;
-};
-githubProxy.getFastestProxy = async () => ({
-  success: true,
-  source: 'https://fast-proxy.example',
-});
-const genMihomo = require('../genMihomo') as {
-  genClashCfg(options: Record<string, unknown>): Promise<string>;
-};
-Module._extensions['.js'] = defaultJsLoader;
-const mihomoSources = require('../mihomo-sources.cjs') as {
-  providersHash(providers: unknown[]): string;
-  testConfigHash(config: unknown, dir?: string): string;
-};
+const githubProxyMock = vi.hoisted(() => ({
+  getFastestProxy: vi.fn(async () => ({
+    success: true,
+    source: 'https://fast-proxy.example',
+  })),
+}));
+
+vi.mock('../githubProxy.js', () => githubProxyMock);
+
+const genMihomo = await import('../genMihomo.js');
 
 const dirs: string[] = [];
 const templateFile = path.join(
@@ -69,6 +33,12 @@ const templateFile = path.join(
   'downloads',
   'test-template_template.yaml'
 );
+
+function configuredOutput(source: string, miCfg: string): string {
+  return process.platform === 'win32' && source === 'custom'
+    ? path.resolve('t_modified.yaml')
+    : miCfg;
+}
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'gen-mihomo-'));
@@ -189,7 +159,7 @@ describe('genMihomo method 1', () => {
 
     expect(cfg.proxies.map((p) => p.name)).toContain('node|n1');
     expect(cfg['proxy-groups'].map((g) => g.name)).toContain('node|0');
-    expect(await readFile(out, 'utf8')).toBe(text);
+    expect(await readFile(configuredOutput('custom', out), 'utf8')).toBe(text);
     expect(
       await readFile(
         path.join(dir, 'outputs', 'custom', 'generated', 'mihomo.yaml'),

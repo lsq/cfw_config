@@ -53,6 +53,12 @@ export async function loadConfig(configPath: string): Promise<Config> {
     windows: config.test.mihomoPaths.windows.map(resolveMihomoPath),
     linux: config.test.mihomoPaths.linux.map(resolveMihomoPath),
   };
+  const resolveOptionalPath = (
+    value: string | undefined
+  ): string | undefined => (value ? path.resolve(base, value) : undefined);
+  const incrementalInputDir = resolveOptionalPath(config.incremental.inputDir);
+  const incrementalStoreDir = resolveOptionalPath(config.incremental.storeDir);
+  const incrementalOutputDir = resolveOptionalPath(config.incremental.outputDir);
   return {
     ...config,
     githubProxyConfig: path.resolve(base, config.githubProxyConfig),
@@ -69,9 +75,18 @@ export async function loadConfig(configPath: string): Promise<Config> {
           ...(source.mainConfig
             ? { mainConfig: path.resolve(base, source.mainConfig) }
             : {}),
+          ...(source.module
+            ? { module: path.resolve(base, source.module) }
+            : {}),
         },
       ])
     ),
+    incremental: {
+      ...config.incremental,
+      ...(incrementalInputDir ? { inputDir: incrementalInputDir } : {}),
+      ...(incrementalStoreDir ? { storeDir: incrementalStoreDir } : {}),
+      ...(incrementalOutputDir ? { outputDir: incrementalOutputDir } : {}),
+    },
     test: { ...config.test, mihomoPath, mihomoPaths },
   };
 }

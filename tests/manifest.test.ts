@@ -82,7 +82,7 @@ describe('tested manifest', () => {
     await expect(readTestedManifest(dir)).rejects.toThrow(/合法 JSON/);
   });
 
-  it('provider 配置、main 标记和测速配置参与 hash', () => {
+  it('provider 配置、main 标记和关键测速配置参与 hash，mihomo 路径不参与', () => {
     const baseProvidersHash = providersHash(config.providers);
     expect(
       providersHash([
@@ -107,7 +107,7 @@ describe('tested manifest', () => {
         ...config,
         test: { ...config.test, mihomoPath: '/opt/mihomo' },
       })
-    ).not.toBe(baseTestHash);
+    ).toBe(baseTestHash);
     expect(
       testConfigHash({
         ...config,
@@ -115,6 +115,12 @@ describe('tested manifest', () => {
           ...config.test,
           mihomoPaths: { windows: ['C:/mihomo.exe'], linux: [] },
         },
+      })
+    ).toBe(baseTestHash);
+    expect(
+      testConfigHash({
+        ...config,
+        test: { ...config.test, concurrency: 99 },
       })
     ).not.toBe(baseTestHash);
   });

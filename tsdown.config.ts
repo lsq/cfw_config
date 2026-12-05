@@ -13,6 +13,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     cli: 'src/cli.ts',
+    incremental: 'src/incremental/index.ts',
     ...utilsEntry,
   },
   outDir: 'lib',

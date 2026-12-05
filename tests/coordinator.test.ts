@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Config } from '../src/config/schema';
+import { DEFAULT_INCREMENTAL, type Config } from '../src/config/schema';
 import type { TestSummary } from '../src/tester';
 import {
   cancelSourceTest,
@@ -10,9 +10,11 @@ import {
   runSourceTest,
 } from '../src/tester/coordinator';
 
-const { testProxies } = vi.hoisted(() => ({ testProxies: vi.fn() }));
+const { runIncrementalTest } = vi.hoisted(() => ({
+  runIncrementalTest: vi.fn(),
+}));
 
-vi.mock('../src/tester/index', () => ({ testProxies }));
+vi.mock('../src/incremental/test', () => ({ runIncrementalTest }));
 
 const dirs: string[] = [];
 
@@ -38,6 +40,7 @@ function makeConfig(dir: string, provider = 'p'): Config {
       },
     ],
     sources: {},
+    incremental: DEFAULT_INCREMENTAL,
     group: { by: 'provider' },
     test: {
       engine: 'tcp',
@@ -62,7 +65,7 @@ async function status(dir: string): Promise<Record<string, unknown>> {
 }
 
 beforeEach(() => {
-  testProxies.mockReset();
+  runIncrementalTest.mockReset();
 });
 
 afterEach(async () => {
@@ -80,18 +83,18 @@ describe('runSourceTest coordinator', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    testProxies.mockImplementation(async () => {
+    runIncrementalTest.mockImplementation(async () => {
       await gate;
       return summary();
     });
 
     const first = runSourceTest(config, 'custom');
     const second = runSourceTest(config, 'custom');
-    await vi.waitFor(() => expect(testProxies).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runIncrementalTest).toHaveBeenCalledTimes(1));
     release();
     await Promise.all([first, second]);
 
-    expect(testProxies).toHaveBeenCalledTimes(1);
+    expect(runIncrementalTest).toHaveBeenCalledTimes(1);
     expect(await status(dir)).toMatchObject({
       source: 'custom',
       state: 'succeeded',
@@ -105,7 +108,7 @@ describe('runSourceTest coordinator', () => {
     const secondConfig = makeConfig(dir, 'b');
     let call = 0;
 
-    testProxies.mockImplementation((_config, options) => {
+    runIncrementalTest.mockImplementation((options) => {
       call += 1;
       if (call === 1) {
         return new Promise<TestSummary>((_resolve, reject) => {
@@ -121,12 +124,12 @@ describe('runSourceTest coordinator', () => {
 
     const first = runSourceTest(firstConfig, 'custom');
     const firstResult = first.catch((error: unknown) => error);
-    await vi.waitFor(() => expect(testProxies).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runIncrementalTest).toHaveBeenCalledTimes(1));
     const second = await runSourceTest(secondConfig, 'custom');
 
     await expect(firstResult).resolves.toMatchObject({ name: 'AbortError' });
     expect(second).toEqual(summary());
-    expect(testProxies).toHaveBeenCalledTimes(2);
+    expect(runIncrementalTest).toHaveBeenCalledTimes(2);
     expect(await status(dir)).toMatchObject({
       source: 'custom',
       state: 'succeeded',
@@ -141,24 +144,24 @@ describe('runSourceTest coordinator', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    testProxies.mockImplementation(async () => {
+    runIncrementalTest.mockImplementation(async () => {
       await gate;
       return summary();
     });
 
     const custom = runSourceTest(config, 'custom');
     const fl = runSourceTest(config, 'flClashNode');
-    await vi.waitFor(() => expect(testProxies).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(runIncrementalTest).toHaveBeenCalledTimes(2));
     release();
     await Promise.all([custom, fl]);
-    expect(testProxies).toHaveBeenCalledTimes(2);
+    expect(runIncrementalTest).toHaveBeenCalledTimes(2);
   });
 
   it('cancelSourceTest 会中止运行并写 canceled 状态', async () => {
     const dir = await tempDir();
     const config = makeConfig(dir);
-    testProxies.mockImplementation(
-      (_config, options) =>
+    runIncrementalTest.mockImplementation(
+      (options) =>
         new Promise<TestSummary>((_resolve, reject) => {
           options.signal.addEventListener('abort', () => {
             const error = new Error('测速任务已取消');
@@ -170,7 +173,7 @@ describe('runSourceTest coordinator', () => {
 
     const running = runSourceTest(config, 'custom');
     const runningResult = running.catch((error: unknown) => error);
-    await vi.waitFor(() => expect(testProxies).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runIncrementalTest).toHaveBeenCalledTimes(1));
     expect(await cancelSourceTest('custom')).toBe(true);
     await expect(runningResult).resolves.toMatchObject({ name: 'AbortError' });
     expect(await status(dir)).toMatchObject({

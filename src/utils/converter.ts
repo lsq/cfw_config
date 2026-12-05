@@ -4,6 +4,8 @@
 // 本工具仅提供 URL 和 Clash Config 的配置文件格式转换，不存储任何信息，不提供任何代理服务，一切使用产生后果由使用者自行承担，SiiWay Team 及开发本工具的成员不负任何责任.
 
 import { dump as genYaml } from 'js-yaml';
+import type { ClashProxy } from '../types';
+import { prepareProxyForClash } from '../proxy-compat';
 import { parseJsYaml } from './jsyaml';
 import { parsePyYaml } from './pyyaml';
 import { punycodeDomain } from './utils';
@@ -246,6 +248,18 @@ function getIfPresent(value: any, dft?: any): any {
   return value || dft;
 }
 
+/** mihomo 的 http-opts.path / http-opts.headers 要求数组。 */
+function toStringSlice(value: unknown): string[] | undefined {
+  const values = Array.isArray(value) ? value : [value];
+  const out = values
+    .filter(
+      (item) =>
+        item !== undefined && item !== null && String(item).trim() !== ''
+    )
+    .map((item) => String(item));
+  return out.length > 0 ? out : undefined;
+}
+
 function isPresent(value: any): boolean {
   return value !== null && value !== undefined;
 }
@@ -295,6 +309,14 @@ function decodeBase64OrOriginal(str: string): string {
   }
 }
 
+function decodeUriComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function decodeBase64Strict(str: string): string | null {
   try {
     const binary = atob(str);
@@ -336,7 +358,9 @@ function URI_SS(line: string): IProxyShadowsocksConfig {
   content = content.split('#')[0]; // strip proxy name
   // handle IPV4 and IPV6
   let serverAndPortArray = content.match(/@([^/]*)(\/|$)/);
-  let userInfoStr = decodeBase64OrOriginal(content.split('@')[0]);
+  let userInfoStr = decodeUriComponentSafe(
+    decodeBase64OrOriginal(content.split('@')[0])
+  );
   let query = '';
   if (!serverAndPortArray) {
     if (content.includes('?')) {
@@ -358,7 +382,7 @@ function URI_SS(line: string): IProxyShadowsocksConfig {
       }
       content = `${content}${query}`;
     }
-    userInfoStr = content.split('@')[0];
+    userInfoStr = decodeUriComponentSafe(content.split('@')[0]);
     serverAndPortArray = content.match(/@([^/]*)(\/|$)/);
   }
   const serverAndPort = serverAndPortArray?.[1];
@@ -370,6 +394,9 @@ function URI_SS(line: string): IProxyShadowsocksConfig {
     10
   );
   const userInfo = userInfoStr.match(/(^.*?):(.*$)/);
+  if (!userInfo?.[1] || !userInfo[2]) {
+    throw new Error('Invalid Shadowsocks URI: missing cipher/password');
+  }
   proxy.cipher = getCipher(userInfo?.[1]);
   proxy.password = userInfo?.[2];
 
@@ -621,15 +648,20 @@ function URI_VMESS(line: string): IProxyVmessConfig | null {
 
     if (proxy.network) {
       let transportHost = params.host ?? params.obfsParam;
-      try {
-        const parsedObfs = JSON.parse(transportHost);
-        const parsedHost = parsedObfs?.Host;
-        if (parsedHost) {
-          transportHost = parsedHost;
+      if (
+        typeof transportHost === 'string' &&
+        transportHost.trim().startsWith('{')
+      ) {
+        try {
+          const parsedObfs = JSON.parse(transportHost);
+          const parsedHost = parsedObfs?.Host;
+          if (parsedHost) {
+            transportHost = parsedHost;
+          }
+        } catch (e) {
+          console.warn('[URI_VMESS] transportHost JSON.parse failed:', e);
+          // ignore JSON parse errors
         }
-      } catch (e) {
-        console.warn('[URI_VMESS] transportHost JSON.parse failed:', e);
-        // ignore JSON parse errors
       }
 
       let transportPath = params.path;
@@ -654,10 +686,15 @@ function URI_VMESS(line: string): IProxyVmessConfig | null {
             'grpc-service-name': getIfNotBlank(transportPath),
           };
         } else {
+          const httpTransport = proxy.network === 'http';
           const opts: Record<string, any> = {
-            path: getIfNotBlank(transportPath),
+            path: httpTransport
+              ? (toStringSlice(transportPath) ?? ['/'])
+              : getIfNotBlank(transportPath),
             headers: {
-              Host: getIfNotBlank(transportHost),
+              Host: httpTransport
+                ? toStringSlice(transportHost)
+                : getIfNotBlank(transportHost),
             },
           };
           if (httpupgrade) {
@@ -814,6 +851,19 @@ function URI_VLESS(line: string): IProxyVlessConfig {
       }
     }
     if (params.path) opts.path = params.path;
+    if (network === 'http') {
+      opts.path = toStringSlice(params.path) ?? ['/'];
+      if (opts.headers) {
+        const headers: Record<string, string[]> = {};
+        for (const [key, value] of Object.entries(
+          opts.headers as Record<string, unknown>
+        )) {
+          const slice = toStringSlice(value);
+          if (slice) headers[key] = slice;
+        }
+        opts.headers = Object.keys(headers).length > 0 ? headers : undefined;
+      }
+    }
     if (network === 'ws' && params.headerType === 'http') {
       opts['v2ray-http-upgrade'] = true;
     }
@@ -1462,7 +1512,7 @@ function URI_SOCKS(line: string): IProxySocks5Config {
 }
 
 // ====================== 生成 Clash 节点 =====================
-function generateClashNode(node: any): string {
+function generateClashNode(node: any): string | null {
   const fallbackName =
     node.name ||
     `${node.type?.toUpperCase() || 'Node'} ${node.server}:${node.port}`;
@@ -1518,9 +1568,20 @@ function generateClashNode(node: any): string {
   };
 
   const cleaned = cleanEmpty(clashNode);
+  if (!cleaned) return null;
+
+  // 与 parser/yaml.ts 共用同一套 mihomo 兼容性处理：
+  // 补默认值、迁移浏览器指纹、解码 SS2022 key、校验必填字段、规范化 http-opts。
+  const prepared = prepareProxyForClash(cleaned as ClashProxy);
+  if (prepared.errors.length > 0) {
+    console.error(
+      `Invalid ${cleaned.type} node ${cleaned.name ?? ''}: ${prepared.errors.join(', ')}`
+    );
+    return null;
+  }
 
   // 生成带 - 的完整节点字符串
-  const yamlLines = genYaml(cleaned, { indent: 2 }).trim().split('\n');
+  const yamlLines = genYaml(prepared.proxy, { indent: 2 }).trim().split('\n');
   return `- ${yamlLines
     .map((line, i) => (i === 0 ? line : `  ${line}`))
     .join('\n')}`;

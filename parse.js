@@ -1,11 +1,11 @@
-const { genClashCfg } = require('./genMihomo');
-const { parseData } = require('./get_newpac');
+import { genClashCfg } from './genMihomo.js';
+import { parseData } from './get_newpac.js';
 
-module.exports.parse = async (
+export async function parse(
   raw,
   { axios, yaml, notify, console },
   { name, url, interval, selected }
-) => {
+) {
   /*
 // 1. 记录主模块 console 的特征 (用于对比)
   const mainConsoleInfo = {
@@ -53,9 +53,9 @@ module.exports.parse = async (
 
   const sourceOptions = {
     // 可按需覆盖 config.yaml.sources 中的值
-    // custom: { useTested: false, testBeforeGenerate: false },
-    // flClashNode: { useTested: false },
-    // jiedian: { useTested: true, testBeforeGenerate: true },
+    custom: { useTested: false, testBeforeGenerate: false },
+    flClashNode: { useTested: false },
+    jiedian: { useTested: true, testBeforeGenerate: true },
   };
   const sourceIds = new Set(['custom', 'flClashNode', 'jiedian']);
 
@@ -87,4 +87,6 @@ module.exports.parse = async (
     '$1"$2":'
   );
   return yamlString;
-};
+}
+
+export default { parse };

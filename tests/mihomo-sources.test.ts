@@ -1,39 +1,11 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { load } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/load';
 import { providersHash, testConfigHash } from '../src/tester/manifest';
-
-const require = createRequire(import.meta.url);
-const sources = require('../mihomo-sources.cjs') as {
-  normalizeProviders(
-    raw: unknown,
-    file: string
-  ): Array<Record<string, unknown>>;
-  loadProvidersFile(file: string): Promise<Array<Record<string, unknown>>>;
-  resolveMihomoSource(options: {
-    config: unknown;
-    configPath: string;
-    sourceId: string;
-    genFlclashNode?: () => Promise<unknown[]>;
-  }): Promise<{
-    id: string;
-    outputDir: string;
-    downloadDir: string;
-    testedDir: string;
-    providers: Array<Record<string, unknown>>;
-  }>;
-  providersHash(providers: unknown[]): string;
-  testConfigHash(config: unknown, configDir?: string): string;
-  isSnapshotFresh(
-    snapshot: unknown,
-    expected: { source: string; providersHash: string; testHash: string },
-    updateInterval: number
-  ): boolean;
-};
+import * as sources from '../mihomo-sources.js';
 
 const dirs: string[] = [];
 
@@ -66,10 +38,16 @@ sources:
   custom:
     type: config
   flClashNode:
-    type: flclash
+    type: module
+    module: ./generate.mjs
+    export: generateProviders
   jiedian:
     type: file
     providersFile: ./jd.yaml
+  generated:
+    type: module
+    module: ./generate.mjs
+    export: generateProviders
 test:
   engine: mihomo
   mihomoPath: ./downloads/mihomo.exe
@@ -83,8 +61,8 @@ group:
   by: provider
 `;
 
-describe('mihomo-sources.cjs', () => {
-  it('TS 与 CJS 的 providers/test hash 一致', async () => {
+describe('mihomo-sources.js', () => {
+  it('TS 与 ESM 的 providers/test hash 一致', async () => {
     const dir = await tempDir();
     const file = path.join(dir, 'config.yaml');
     await writeFile(file, yamlText, 'utf8');
@@ -100,13 +78,21 @@ describe('mihomo-sources.cjs', () => {
     expect(sources.testConfigHash(raw, dir)).toBe(testConfigHash(tsConfig));
   });
 
-  it('解析 custom/flclash/file 来源并隔离输出目录', async () => {
+  it('解析 custom/flClashNode/file 来源并隔离输出目录', async () => {
     const dir = await tempDir();
     const file = path.join(dir, 'config.yaml');
     await writeFile(file, yamlText, 'utf8');
     await writeFile(
       path.join(dir, 'jd.yaml'),
       '- name: jd\n  type: yaml\n  url: [https://example.com/jd.yaml]\n',
+      'utf8'
+    );
+    await writeFile(
+      path.join(dir, 'generate.mjs'),
+      `export async function generateProviders() {
+  return [{ name: 'fl0', type: 'yaml', url: ['https://example.com/fl0.yaml'] }];
+}
+`,
       'utf8'
     );
     const config = load(yamlText);
@@ -120,13 +106,6 @@ describe('mihomo-sources.cjs', () => {
       config,
       configPath: file,
       sourceId: 'flClashNode',
-      genFlclashNode: async () => [
-        {
-          name: 'fl0',
-          type: 'yaml',
-          url: ['https://example.com/fl0.yaml'],
-        },
-      ],
     });
     const jiedian = await sources.resolveMihomoSource({
       config,
@@ -141,6 +120,38 @@ describe('mihomo-sources.cjs', () => {
     expect(jiedian.providers.map((p) => p.name)).toEqual(['jd']);
     expect(custom.downloadDir).toBe(path.join(dir, 'downloads'));
     expect(flclash.downloadDir).toBe(path.join(dir, 'downloads'));
+  });
+
+  it('解析 module 来源并校验生成结果', async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, 'config.yaml');
+    await writeFile(file, yamlText, 'utf8');
+    await writeFile(
+      path.join(dir, 'generate.mjs'),
+      `export async function generateProviders() {
+  return [
+    { name: 'generated', type: 'base64', url: ['https://example.com/generated.txt'] },
+  ];
+}
+`,
+      'utf8'
+    );
+
+    const source = await sources.resolveMihomoSource({
+      config: load(yamlText),
+      configPath: file,
+      sourceId: 'generated',
+    });
+
+    expect(source.providers).toEqual([
+      {
+        name: 'generated',
+        type: 'base64',
+        url: ['https://example.com/generated.txt'],
+        mode: 'normal',
+      },
+    ]);
+    expect(source.outputDir).toBe(path.join(dir, 'outputs', 'generated'));
   });
 
   it('normalizeProviders 校验空数组、重复名、非法 mode', () => {

@@ -1,432 +1,4 @@
-import { z } from "zod";
-import { spawn, spawnSync } from "node:child_process";
-declare const ConfigSchema: z.ZodEffects<z.ZodObject<{
-  githubProxyConfig: z.ZodDefault<z.ZodString>;
-  downloadDir: z.ZodDefault<z.ZodString>;
-  outputDir: z.ZodDefault<z.ZodString>;
-  /** provider 下载文件的复用时间（毫秒）；0 表示每次都重新下载 */
-  downloadUpdateInterval: z.ZodDefault<z.ZodNumber>;
-  /** Stage 3 节点测速结果复用时间（毫秒）；0 表示每次都重新测速 */
-  updateInterval: z.ZodDefault<z.ZodNumber>;
-  providers: z.ZodEffects<z.ZodArray<z.ZodObject<{
-    name: z.ZodString;
-    type: z.ZodEnum<["yaml", "base64"]>;
-    url: z.ZodEffects<z.ZodUnion<[z.ZodString, z.ZodArray<z.ZodString, "many">]>, string[], string | string[]>;
-    mode: z.ZodDefault<z.ZodEnum<["normal", "skipTest", "unused"]>>;
-    /** method 1 的主配置来源；可被 sources.<id>.mainConfig 覆盖 */
-    main: z.ZodOptional<z.ZodBoolean>;
-  }, "strip", z.ZodTypeAny, {
-    name: string;
-    type: "yaml" | "base64";
-    url: string[];
-    mode: "normal" | "skipTest" | "unused";
-    main?: boolean | undefined;
-  }, {
-    name: string;
-    type: "yaml" | "base64";
-    url: string | string[];
-    mode?: "normal" | "skipTest" | "unused" | undefined;
-    main?: boolean | undefined;
-  }>, "many">, {
-    name: string;
-    type: "yaml" | "base64";
-    url: string[];
-    mode: "normal" | "skipTest" | "unused";
-    main?: boolean | undefined;
-  }[], {
-    name: string;
-    type: "yaml" | "base64";
-    url: string | string[];
-    mode?: "normal" | "skipTest" | "unused" | undefined;
-    main?: boolean | undefined;
-  }[]>;
-  /** CFW 来源配置；custom / flClashNode / jiedian 等 */
-  sources: z.ZodDefault<z.ZodRecord<z.ZodString, z.ZodEffects<z.ZodObject<{
-    type: z.ZodEnum<["config", "flclash", "file"]>;
-    useTested: z.ZodDefault<z.ZodBoolean>;
-    testBeforeGenerate: z.ZodDefault<z.ZodBoolean>;
-    method: z.ZodOptional<z.ZodUnion<[z.ZodLiteral<1>, z.ZodLiteral<2>]>>;
-    templateset: z.ZodOptional<z.ZodUnion<[z.ZodString, z.ZodNumber]>>;
-    mainConfig: z.ZodOptional<z.ZodString>;
-    providersFile: z.ZodOptional<z.ZodString>;
-  }, "strip", z.ZodTypeAny, {
-    type: "config" | "flclash" | "file";
-    useTested: boolean;
-    testBeforeGenerate: boolean;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }, {
-    type: "config" | "flclash" | "file";
-    useTested?: boolean | undefined;
-    testBeforeGenerate?: boolean | undefined;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }>, {
-    type: "config" | "flclash" | "file";
-    useTested: boolean;
-    testBeforeGenerate: boolean;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }, {
-    type: "config" | "flclash" | "file";
-    useTested?: boolean | undefined;
-    testBeforeGenerate?: boolean | undefined;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }>>>;
-  group: z.ZodDefault<z.ZodObject<{
-    by: z.ZodDefault<z.ZodEnum<["provider", "region", "type"]>>;
-    regionRules: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
-  }, "strip", z.ZodTypeAny, {
-    by: "type" | "provider" | "region";
-    regionRules?: Record<string, string> | undefined;
-  }, {
-    by?: "type" | "provider" | "region" | undefined;
-    regionRules?: Record<string, string> | undefined;
-  }>>;
-  test: z.ZodDefault<z.ZodObject<{
-    engine: z.ZodDefault<z.ZodEnum<["mihomo", "tcp"]>>;
-    mihomoPath: z.ZodDefault<z.ZodString>;
-    /** 按平台优先尝试的内核路径；都不可用时再回退 mihomoPath / PATH */
-    mihomoPaths: z.ZodDefault<z.ZodObject<{
-      windows: z.ZodDefault<z.ZodArray<z.ZodString, "many">>;
-      linux: z.ZodDefault<z.ZodArray<z.ZodString, "many">>;
-    }, "strip", z.ZodTypeAny, {
-      windows: string[];
-      linux: string[];
-    }, {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    }>>;
-    url: z.ZodDefault<z.ZodString>;
-    timeout: z.ZodDefault<z.ZodNumber>;
-    concurrency: z.ZodDefault<z.ZodNumber>;
-    /** 是否用 _nodp.yaml 内容 fingerprint 作为测速缓存有效性依据 */
-    cacheFingerprint: z.ZodDefault<z.ZodBoolean>;
-  }, "strip", z.ZodTypeAny, {
-    url: string;
-    engine: "mihomo" | "tcp";
-    mihomoPath: string;
-    mihomoPaths: {
-      windows: string[];
-      linux: string[];
-    };
-    timeout: number;
-    concurrency: number;
-    cacheFingerprint: boolean;
-  }, {
-    url?: string | undefined;
-    engine?: "mihomo" | "tcp" | undefined;
-    mihomoPath?: string | undefined;
-    mihomoPaths?: {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    } | undefined;
-    timeout?: number | undefined;
-    concurrency?: number | undefined;
-    cacheFingerprint?: boolean | undefined;
-  }>>;
-}, "strip", z.ZodTypeAny, {
-  test: {
-    url: string;
-    engine: "mihomo" | "tcp";
-    mihomoPath: string;
-    mihomoPaths: {
-      windows: string[];
-      linux: string[];
-    };
-    timeout: number;
-    concurrency: number;
-    cacheFingerprint: boolean;
-  };
-  githubProxyConfig: string;
-  downloadDir: string;
-  outputDir: string;
-  downloadUpdateInterval: number;
-  updateInterval: number;
-  providers: {
-    name: string;
-    type: "yaml" | "base64";
-    url: string[];
-    mode: "normal" | "skipTest" | "unused";
-    main?: boolean | undefined;
-  }[];
-  sources: Record<string, {
-    type: "config" | "flclash" | "file";
-    useTested: boolean;
-    testBeforeGenerate: boolean;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }>;
-  group: {
-    by: "type" | "provider" | "region";
-    regionRules?: Record<string, string> | undefined;
-  };
-}, {
-  providers: {
-    name: string;
-    type: "yaml" | "base64";
-    url: string | string[];
-    mode?: "normal" | "skipTest" | "unused" | undefined;
-    main?: boolean | undefined;
-  }[];
-  test?: {
-    url?: string | undefined;
-    engine?: "mihomo" | "tcp" | undefined;
-    mihomoPath?: string | undefined;
-    mihomoPaths?: {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    } | undefined;
-    timeout?: number | undefined;
-    concurrency?: number | undefined;
-    cacheFingerprint?: boolean | undefined;
-  } | undefined;
-  githubProxyConfig?: string | undefined;
-  downloadDir?: string | undefined;
-  outputDir?: string | undefined;
-  downloadUpdateInterval?: number | undefined;
-  updateInterval?: number | undefined;
-  sources?: Record<string, {
-    type: "config" | "flclash" | "file";
-    useTested?: boolean | undefined;
-    testBeforeGenerate?: boolean | undefined;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }> | undefined;
-  group?: {
-    by?: "type" | "provider" | "region" | undefined;
-    regionRules?: Record<string, string> | undefined;
-  } | undefined;
-}>, {
-  test: {
-    url: string;
-    engine: "mihomo" | "tcp";
-    mihomoPath: string;
-    mihomoPaths: {
-      windows: string[];
-      linux: string[];
-    };
-    timeout: number;
-    concurrency: number;
-    cacheFingerprint: boolean;
-  };
-  githubProxyConfig: string;
-  downloadDir: string;
-  outputDir: string;
-  downloadUpdateInterval: number;
-  updateInterval: number;
-  providers: {
-    name: string;
-    type: "yaml" | "base64";
-    url: string[];
-    mode: "normal" | "skipTest" | "unused";
-    main?: boolean | undefined;
-  }[];
-  sources: Record<string, {
-    type: "config" | "flclash" | "file";
-    useTested: boolean;
-    testBeforeGenerate: boolean;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }>;
-  group: {
-    by: "type" | "provider" | "region";
-    regionRules?: Record<string, string> | undefined;
-  };
-}, {
-  providers: {
-    name: string;
-    type: "yaml" | "base64";
-    url: string | string[];
-    mode?: "normal" | "skipTest" | "unused" | undefined;
-    main?: boolean | undefined;
-  }[];
-  test?: {
-    url?: string | undefined;
-    engine?: "mihomo" | "tcp" | undefined;
-    mihomoPath?: string | undefined;
-    mihomoPaths?: {
-      windows?: string[] | undefined;
-      linux?: string[] | undefined;
-    } | undefined;
-    timeout?: number | undefined;
-    concurrency?: number | undefined;
-    cacheFingerprint?: boolean | undefined;
-  } | undefined;
-  githubProxyConfig?: string | undefined;
-  downloadDir?: string | undefined;
-  outputDir?: string | undefined;
-  downloadUpdateInterval?: number | undefined;
-  updateInterval?: number | undefined;
-  sources?: Record<string, {
-    type: "config" | "flclash" | "file";
-    useTested?: boolean | undefined;
-    testBeforeGenerate?: boolean | undefined;
-    method?: 2 | 1 | undefined;
-    templateset?: string | number | undefined;
-    mainConfig?: string | undefined;
-    providersFile?: string | undefined;
-  }> | undefined;
-  group?: {
-    by?: "type" | "provider" | "region" | undefined;
-    regionRules?: Record<string, string> | undefined;
-  } | undefined;
-}>;
-type Config = z.infer<typeof ConfigSchema>;
-type Provider = Config['providers'][number];
-type ProviderMode = Provider['mode'];
-type Source = Config['sources'][string];
-type GroupBy = Config['group']['by'];
-declare const GithubProxyConfigSchema: z.ZodObject<{
-  skipApiFailed: z.ZodDefault<z.ZodBoolean>;
-  /** JSON/ts 源结果缓存时间（毫秒）；0 表示不缓存 */
-  updateInterval: z.ZodDefault<z.ZodNumber>;
-  /** 缓存文件，相对 githubProxy.yaml 所在目录 */
-  cacheFile: z.ZodDefault<z.ZodString>;
-  proxies: z.ZodDefault<z.ZodArray<z.ZodString, "many">>;
-  latencyTest: z.ZodDefault<z.ZodObject<{
-    target: z.ZodDefault<z.ZodString>;
-    /** 响应体必须包含的字符串，用来识别「200 但内容被改写」的代理；空串表示不检查 */
-    expect: z.ZodDefault<z.ZodString>;
-    timeout: z.ZodDefault<z.ZodNumber>;
-    concurrency: z.ZodDefault<z.ZodNumber>;
-  }, "strip", z.ZodTypeAny, {
-    timeout: number;
-    concurrency: number;
-    target: string;
-    expect: string;
-  }, {
-    timeout?: number | undefined;
-    concurrency?: number | undefined;
-    target?: string | undefined;
-    expect?: string | undefined;
-  }>>;
-  providers: z.ZodArray<z.ZodDiscriminatedUnion<"type", [z.ZodObject<{
-    type: z.ZodLiteral<"json">;
-    /** 响应 JSON 里数组的路径，如 `mirrors`、`data.list`；空串表示根就是数组 */
-    path: z.ZodDefault<z.ZodString>;
-    urlField: z.ZodString;
-    statusField: z.ZodOptional<z.ZodString>;
-    /** statusField 的值落在这个集合里才算成功（大小写不敏感，按字符串比较） */
-    okValues: z.ZodDefault<z.ZodArray<z.ZodUnion<[z.ZodString, z.ZodNumber, z.ZodBoolean]>, "many">>;
-    latencyField: z.ZodDefault<z.ZodString>;
-    name: z.ZodString;
-    api: z.ZodString;
-  }, "strip", z.ZodTypeAny, {
-    name: string;
-    type: "json";
-    path: string;
-    urlField: string;
-    okValues: (string | number | boolean)[];
-    latencyField: string;
-    api: string;
-    statusField?: string | undefined;
-  }, {
-    name: string;
-    type: "json";
-    urlField: string;
-    api: string;
-    path?: string | undefined;
-    statusField?: string | undefined;
-    okValues?: (string | number | boolean)[] | undefined;
-    latencyField?: string | undefined;
-  }>, z.ZodObject<{
-    type: z.ZodLiteral<"ts-array">;
-    export: z.ZodString;
-    urlField: z.ZodDefault<z.ZodString>;
-    name: z.ZodString;
-    api: z.ZodString;
-  }, "strip", z.ZodTypeAny, {
-    name: string;
-    type: "ts-array";
-    urlField: string;
-    api: string;
-    export: string;
-  }, {
-    name: string;
-    type: "ts-array";
-    api: string;
-    export: string;
-    urlField?: string | undefined;
-  }>]>, "many">;
-}, "strip", z.ZodTypeAny, {
-  updateInterval: number;
-  providers: ({
-    name: string;
-    type: "json";
-    path: string;
-    urlField: string;
-    okValues: (string | number | boolean)[];
-    latencyField: string;
-    api: string;
-    statusField?: string | undefined;
-  } | {
-    name: string;
-    type: "ts-array";
-    urlField: string;
-    api: string;
-    export: string;
-  })[];
-  skipApiFailed: boolean;
-  cacheFile: string;
-  proxies: string[];
-  latencyTest: {
-    timeout: number;
-    concurrency: number;
-    target: string;
-    expect: string;
-  };
-}, {
-  providers: ({
-    name: string;
-    type: "json";
-    urlField: string;
-    api: string;
-    path?: string | undefined;
-    statusField?: string | undefined;
-    okValues?: (string | number | boolean)[] | undefined;
-    latencyField?: string | undefined;
-  } | {
-    name: string;
-    type: "ts-array";
-    api: string;
-    export: string;
-    urlField?: string | undefined;
-  })[];
-  updateInterval?: number | undefined;
-  skipApiFailed?: boolean | undefined;
-  cacheFile?: string | undefined;
-  proxies?: string[] | undefined;
-  latencyTest?: {
-    timeout?: number | undefined;
-    concurrency?: number | undefined;
-    target?: string | undefined;
-    expect?: string | undefined;
-  } | undefined;
-}>;
-type GithubProxyConfig = z.infer<typeof GithubProxyConfigSchema>;
-interface ClashProxy {
-  name: string;
-  type: string;
-  server: string;
-  port: number;
-  [key: string]: unknown;
-}
+import { B as TestOptions, C as runIncrementalTest, D as runIncremental, G as ClashProxy, H as testProxies, I as NodeState, J as GithubProxyConfig, K as ProviderType, L as NodeStore, M as IncrementalSummary, Q as Source, S as IncrementalTestOptions, T as IncrementalRunOptions, U as Engine, V as TestSummary, W as TestResult, X as Provider, Y as GroupBy, Z as ProviderMode, _ as successRate, a as canaryVerdict, b as fingerprint, c as SCORE_VERSION, d as latencyConfidence, f as scoreNode, g as nextTestAt, h as nextInterval, i as exportAvailable, l as ScoreProfile, m as classify, n as JsonNodeStore, o as pickCanaries, p as selectDue, q as Config, s as DEFAULT_SCORE_PROFILE, t as MemoryNodeStore, u as ewma, w as IncrementalDeps, z as TestFileSummary } from "./index-Ci5y-7K9.mjs";
 /** type | server(小写) | port | (password 或 uuid) | ws-path(有则加入) */
 export declare function dedupeKey(p: ClashProxy): string;
 interface TaggedProxy {
@@ -526,14 +98,9 @@ interface DownloadResult {
 }
 export declare function downloadProviders(config: Config, options?: DownloadOptions): Promise<DownloadResult[]>;
 export declare const DEFAULT_SOURCE_ID = "custom";
-interface FlclashProvider {
-  name: string;
-  type: string;
-  url: string[];
-}
 interface ResolveSourceDeps {
-  /** 测试注入；默认调用 genFlclashNode() */
-  genFlclash?: () => Promise<FlclashProvider[]>;
+  /** 测试注入；参数是已解析的本地模块绝对路径 */
+  importModule?: (file: string) => Promise<Record<string, unknown>>;
 }
 interface ResolvedSource {
   id: string;
@@ -546,76 +113,6 @@ interface ResolvedSource {
 }
 export declare function loadProvidersFile(file: string): Promise<Provider[]>;
 export declare function resolveProviderSource(config: Config, id?: string, deps?: ResolveSourceDeps): Promise<ResolvedSource>;
-interface TestResult {
-  ok: boolean;
-  /** 毫秒 */
-  latency?: number;
-  error?: string;
-  /** 该引擎无法测试此节点（如 TCP 引擎遇到 UDP 协议） */
-  skipped?: boolean;
-  /** provider 配置为 skipTest，未经测速直接保留 */
-  bypassed?: boolean;
-  bypassReason?: string;
-}
-type Engine = 'mihomo' | 'tcp';
-interface MihomoDeps {
-  /** 测试注入；默认 node:child_process.spawn */
-  spawn?: typeof spawn;
-  /** 测试注入；默认 node:child_process.spawnSync */
-  spawnSync?: typeof spawnSync;
-  /** 测试注入；默认全局 fetch */
-  fetchImpl?: typeof fetch;
-  /** 启动等待上限，默认 15000ms */
-  startTimeoutMs?: number;
-  /** /version 轮询间隔，默认 200ms */
-  startPollMs?: number;
-}
-/** 降级方案：只判断 server:port 的 TCP 是否可连，不代表代理本身可用。 */
-declare function testWithTcp(proxies: readonly ClashProxy[], opts: {
-  timeout: number;
-  concurrency: number;
-  signal?: AbortSignal;
-}): Promise<TestResult[]>;
-interface TestOptions {
-  /** 覆盖 config.test.engine */
-  engine?: Engine;
-  /** 忽略 Stage 3 测速缓存，强制重新测试 */
-  force?: boolean;
-  /** 测试注入：mihomo 的 spawn/spawnSync/fetch 和启动超时 */
-  mihomoDeps?: MihomoDeps;
-  /** 测试注入：TCP 测试函数 */
-  tcpTest?: typeof testWithTcp;
-  /** 来源 id，用于 tested manifest */
-  sourceId?: string;
-  /** 取消信号；取消时不得提交 manifest */
-  signal?: AbortSignal;
-  /** 当前来源执行代号，用于排查旧任务 */
-  epoch?: number;
-}
-interface TestFileSummary {
-  key: string;
-  total: number;
-  ok: number;
-  path: string;
-  reportPath: string;
-  /** 该文件结果实际使用的引擎（缓存文件可能与本次新测文件不同） */
-  engine: Engine;
-  /** 未经测速直接保留的节点数 */
-  bypassed: number;
-  cached: boolean;
-  cacheAgeMs?: number;
-}
-interface TestSummary {
-  engine: Engine;
-  files: TestFileSummary[];
-}
-/**
- * Stage 3：读 output/nodp/*_nodp.yaml → 按文件判断缓存 → 只测未命中文件 →
- * 写 output/tested/{key}_tested.yaml 和 {key}_tested.report.json。
- * 所有未命中文件的节点一起测，只启动一次内核。
- * 同一进程内，相同有效配置和输入文件的并发调用共享同一个执行结果。
- */
-export declare function testProxies(config: Config, options?: TestOptions): Promise<TestSummary>;
 type Stage = 'download' | 'dedupe' | 'test';
 export declare const STAGES: readonly Stage[];
 interface RunOptions {
@@ -633,6 +130,10 @@ interface RunOptions {
   groupBy?: GroupBy;
   /** 覆盖 config.test.engine */
   engine?: Engine;
+  /** 覆盖 config.test.concurrency */
+  concurrency?: number;
+  /** 覆盖 config.test.timeout（毫秒） */
+  timeout?: number;
   /** 强制重新测试 Stage 3 节点，忽略测速缓存 */
   force?: boolean;
 }
@@ -649,6 +150,20 @@ export declare function run(options: RunOptions): Promise<RunSummary>;
  */
 export declare function loadConfig(configPath: string): Promise<Config>;
 export declare function loadGithubProxyConfig(file: string): Promise<GithubProxyConfig>;
+interface DownloadPlanItem {
+  provider: string;
+  type: Provider['type'];
+  /** config 里写的原始 URL */
+  url: string;
+  fileName: string;
+}
+/**
+ * 为所有 provider 的所有 url 生成确定的文件名：`{name}_{远程文件名}`。
+ * 纯函数、不依赖网络，下载阶段和去重阶段都用它，因此不需要靠文件名前缀去匹配文件。
+ * - 全局范围内重名（忽略大小写）追加序号：`fanpx_clash-meta.1.yaml`
+ * - 没有远程文件名：`{name}_{该 provider 内 url 序号，从 1 起}.txt`
+ */
+export declare function planDownloads(providers: readonly Provider[]): DownloadPlanItem[];
 /** 分组；Map 的 key 顺序为首次出现顺序，组内顺序保持输入顺序。 */
 export declare function groupProxies(items: readonly TaggedProxy[], by: GroupBy, regionRules?: Record<string, string>): Map<string, ClashProxy[]>;
 type TestRunState = 'running' | 'succeeded' | 'failed' | 'canceled';
@@ -670,4 +185,121 @@ interface TestRunStatus {
  */
 export declare function runSourceTest(config: Config, sourceId: string, options?: Omit<TestOptions, 'signal' | 'epoch' | 'sourceId'>): Promise<TestSummary>;
 export declare function cancelSourceTest(sourceId: string): Promise<boolean>;
-export type { ClashProxy, Config, DedupeSummary, DownloadOptions, DownloadResult, Engine, GithubProxyConfig, GithubProxyOptions, GroupBy, Provider, ProviderMode, RankedProxy, ResolvedSource, RunOptions, RunSummary, Stage, TestFileSummary, TestOptions, TestResult, TestRunState, TestRunStatus, TestSummary };
+/** 看起来像 Clash YAML（顶层有 proxies:） */
+export declare function looksLikeClashYaml(text: string): boolean;
+interface InvalidClashProxy {
+  name: string;
+  type: string;
+  errors: string[];
+}
+interface ClashYamlParseReport {
+  /** 通过 isProxyLike 的原始节点数 */
+  total: number;
+  /** 清洗、校验后保留的节点 */
+  proxies: ClashProxy[];
+  /** 被丢弃的节点及原因 */
+  invalid: InvalidClashProxy[];
+}
+/** 与 parseClashYaml 相同，但额外返回被丢弃节点的明细，供调试脚本使用。 */
+export declare function parseClashYamlReport(text: string): ClashYamlParseReport;
+/**
+ * 解析 Clash YAML，取 `proxies`（兼容旧版 `Proxy`、proxy-provider 的 `payload`、根为数组）。
+ * 用 json:true 让重复 key 后者覆盖，而不是整个文件解析失败——订阅文件里常见。
+ */
+export declare function parseClashYaml(text: string): ClashProxy[];
+interface ShareLinkParseResult {
+  proxies: ClashProxy[];
+  /** converter 报告无法识别的行数 */
+  skipped: number;
+}
+/** 按 provider.type 分发；类型和实际内容不符时互相兜底。 */
+export declare function parseProviderText(type: ProviderType, text: string): ShareLinkParseResult;
+type NodeTestStatus = 'ok' | 'failed' | 'skipped' | 'bypassed' | 'untested';
+interface ProviderStat {
+  name: string;
+  mode: ProviderMode;
+  /** 下载文件解析出的原始节点数；下载不完整时为已解析到的数量。 */
+  raw: number;
+  /** 同一 provider 内按去重 key 去重后的数量；下载不完整时为 null。 */
+  sourceUnique: number | null;
+  /** 全局去重后实际归到该 provider 的节点数（nodp 产物）。 */
+  deduped: number;
+  /** 该去重 key 只出现在这个 provider 的节点数；无法精确判断时为 null。 */
+  onlyInProvider: number | null;
+  /** 有 tested report 记录、且不是 skipTest bypass 的节点数。 */
+  tested: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  bypassed: number;
+  untested: number;
+  /** 通过 / 已测。没有已测节点时为 null。 */
+  passRate: number | null;
+  /** 已测 / 去重后。没有去重后节点时为 null。 */
+  coverage: number | null;
+}
+interface ProviderStatsTotals {
+  raw: number;
+  sourceUnique: number | null;
+  deduped: number;
+  onlyInProvider: number | null;
+  tested: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  bypassed: number;
+  untested: number;
+  passRate: number | null;
+  coverage: number | null;
+}
+interface NodeDetail {
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+  status: NodeTestStatus;
+  /** 本轮 report 的延迟；没有时回退到 state.delayEwma。 */
+  latencyMs: number | null;
+  /** state.okCnt / state.testCnt，范围 0~1。 */
+  stability: number | null;
+  testCount: number;
+  okCount: number;
+  failStreak: number;
+  lastError?: string;
+}
+interface ProviderDetail {
+  provider: string;
+  total: number;
+  shown: number;
+  truncated: boolean;
+  nodes: NodeDetail[];
+}
+interface SourceStatsReport {
+  version: 1;
+  generatedAt: string;
+  source: string;
+  configFile: string | null;
+  paths: {
+    downloadDir: string;
+    nodpDir: string;
+    testedDir: string;
+  };
+  rawComplete: boolean;
+  totals: ProviderStatsTotals;
+  providers: ProviderStat[];
+  detail?: ProviderDetail;
+  warnings: string[];
+}
+interface CollectSourceStatsOptions {
+  config: Config;
+  source?: string;
+  /** 指定后输出该 provider 的节点明细。 */
+  provider?: string;
+  /** 明细最多输出多少个；0 表示全部，默认 100。 */
+  detailLimit?: number;
+  configFile?: string;
+  now?: Date;
+}
+export declare function collectSourceStats(options: CollectSourceStatsOptions): Promise<SourceStatsReport>;
+export declare function renderSourceStatsMarkdown(report: SourceStatsReport): string;
+export { type ClashProxy, type ClashYamlParseReport, type CollectSourceStatsOptions, type Config, DEFAULT_SCORE_PROFILE, type DedupeSummary, type DownloadOptions, type DownloadPlanItem, type DownloadResult, type Engine, type GithubProxyConfig, type GithubProxyOptions, type GroupBy, type IncrementalDeps, type IncrementalRunOptions, type IncrementalSummary, type IncrementalTestOptions, type InvalidClashProxy, JsonNodeStore, MemoryNodeStore, type NodeDetail, type NodeState, type NodeStore, type NodeTestStatus, type Provider, type ProviderDetail, type ProviderMode, type ProviderStat, type ProviderStatsTotals, type RankedProxy, type ResolvedSource, type RunOptions, type RunSummary, SCORE_VERSION, type ScoreProfile, type SourceStatsReport, type Stage, type TestFileSummary, type TestOptions, type TestResult, type TestRunState, type TestRunStatus, type TestSummary, canaryVerdict, classify, ewma, exportAvailable, fingerprint, latencyConfidence, nextInterval, nextTestAt, pickCanaries, runIncremental, runIncrementalTest, scoreNode, selectDue, successRate, testProxies };
