@@ -402,7 +402,10 @@ async function parse_data(options = {}) {
       return { proxies: new_pac };
     }
   } catch (e) {
-    console.log(e);
+    console.error(e);
+    const ret = await getFromGitHub();
+    console.log(`ret: ${JSON.stringify(ret)}`);
+    return ret;
   }
 }
 

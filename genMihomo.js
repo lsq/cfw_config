@@ -954,18 +954,20 @@ async function methodTwo(config, mihomoCfg, context = {}) {
   let mainConfig;
 
   mainConfig = replaceProxyProviders(res, yamlStr);
+
+  if (process.platform == 'linux') {
+    template.ipv6 = true;
+    template.dns.ipv6 = true;
+    template.tun.enable = true;
+  }
+
   if (template.tun) {
     console.log('准备修改tun配置');
-    if (process.platform == 'linux') {
-      template.tun.enable = true;
-    }
     mainConfig = mergeReplaceWithExp('tun', mainConfig, template);
   }
+
+  console.log('准备修改ipv6配置');
   if (template.ipv6) {
-    console.log('准备修改ipv6配置');
-    if (process.platform == 'linux') {
-      template.ipv6.enable = true;
-    }
     mainConfig = mainConfig.replace('ipv6: false', 'ipv6: true');
   }
 

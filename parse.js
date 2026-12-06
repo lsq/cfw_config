@@ -60,12 +60,12 @@ export async function parse(
   const sourceIds = new Set(['custom', 'flClashNode', 'jiedian']);
 
   if (sourceIds.has(name)) {
-    console.log(`开始生成genClashCfg`);
+    console.log(`开始为${name}生成genClashCfg`);
     const newRaw = await genClashCfg({
       source: name,
       ...(sourceOptions[name] || {}),
     });
-    console.log(`genClashCfg生成成功...`);
+    console.log(`genClashCfg生成${name}成功...`);
     return newRaw;
   }
 
