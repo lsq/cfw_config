@@ -285,7 +285,11 @@ describe('GithubProxyCache v2', () => {
     expect(proxy).toMatchObject({
       url: 'https://a.example',
       sources: ['json'],
-      lastOk: 2000,
+      // v1 的 at 是毫秒，迁移后统一为秒
+      lastOk: 2,
+      lastTest: 2,
+      firstSeen: 2,
+      lastSeen: 2,
       testCnt: 1,
       okCnt: 1,
       failStreak: 0,

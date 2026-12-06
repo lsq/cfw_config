@@ -193,24 +193,28 @@ function toProxyState(value: unknown): ProxyState | null {
   return state;
 }
 
-/** v1 缓存没有 proxies 表；从最后一次 latency 条目反推初始化。 */
+/**
+ * v1 缓存没有 proxies 表；从最后一次 latency 条目反推初始化。
+ * 注意：v1 的 `at` 是**毫秒**（与 entries/latency 一致），ProxyState 用**秒**。
+ */
 function migrateV1Proxies(
   latency: Map<string, LatencyEntry>
 ): Map<string, ProxyState> {
   const states = new Map<string, ProxyState>();
   for (const entry of latency.values()) {
+    const atSec = Math.floor(entry.at / 1000);
     for (const proxy of entry.proxies) {
       const existing = states.get(proxy.url);
       // 多个 latency 条目并存时保留 at 较新的那个
-      if (existing && existing.lastOk !== null && existing.lastOk >= entry.at)
+      if (existing && existing.lastOk !== null && existing.lastOk >= atSec)
         continue;
       states.set(proxy.url, {
         url: proxy.url,
         sources: [...proxy.sources],
-        firstSeen: entry.at,
-        lastSeen: entry.at,
-        lastTest: entry.at,
-        lastOk: entry.at,
+        firstSeen: atSec,
+        lastSeen: atSec,
+        lastTest: atSec,
+        lastOk: atSec,
         testCnt: 1,
         okCnt: 1,
         failStreak: 0,
