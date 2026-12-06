@@ -163,4 +163,108 @@ describe('getRankedGithubProxies', () => {
     const list = await getRankedGithubProxies(await configFile(), { fetchImpl: fakeFetch, skipApiFailed: false });
     expect(list.map((p) => p.url)).toContain('https://dead.example');
   });
+
+  it('配置 fallback 时，候选为空返回 fallback', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ghp-fallback-'));
+    const file = path.join(dir, 'githubProxy.yaml');
+    await writeFile(
+      file,
+      `skipApiFailed: true
+fallback: https://gh-proxy.org/
+latencyTest:
+  timeout: 200
+  concurrency: 2
+providers:
+  - name: one
+    type: json
+    api: https://api.empty/mirrors
+    path: mirrors
+    urlField: base
+    statusField: status
+    okValues: [ok]
+`,
+      'utf8',
+    );
+
+    const emptyFetch = (async (input: unknown) => {
+      if (String(input) === 'https://api.empty/mirrors')
+        return text(JSON.stringify({ mirrors: [{ base: 'https://dead.example', status: 'failed' }] }));
+      return text('not found', 404);
+    }) as typeof fetch;
+
+    const list = await getRankedGithubProxies(file, { fetchImpl: emptyFetch });
+    expect(list).toEqual([
+      {
+        url: 'https://gh-proxy.org',
+        latency: 0,
+        source: 'fallback',
+        sources: ['fallback'],
+        fallback: true,
+      },
+    ]);
+  });
+
+  it('配置 fallback 时，本轮测速全部失败返回 fallback', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ghp-fallback-'));
+    const file = path.join(dir, 'githubProxy.yaml');
+    await writeFile(
+      file,
+      `skipApiFailed: true
+fallback: https://gh-proxy.org
+latencyTest:
+  timeout: 200
+  concurrency: 2
+providers:
+  - name: one
+    type: json
+    api: https://api.one/mirrors
+    path: mirrors
+    urlField: base
+    statusField: status
+    okValues: [ok]
+`,
+      'utf8',
+    );
+
+    const allFail = (async (input: unknown) => {
+      const url = String(input);
+      if (url === 'https://api.one/mirrors')
+        return text(JSON.stringify({ mirrors: [{ base: 'https://fast.example', status: 'ok' }] }));
+      return text('bad gateway', 502);
+    }) as typeof fetch;
+
+    const list = await getRankedGithubProxies(file, { fetchImpl: allFail });
+    expect(list.map((p) => p.url)).toEqual(['https://gh-proxy.org']);
+    expect(list[0]!.fallback).toBe(true);
+  });
+
+  it('未配置 fallback 时，候选为空或全部失败返回空数组', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ghp-fallback-'));
+    const file = path.join(dir, 'githubProxy.yaml');
+    await writeFile(
+      file,
+      `skipApiFailed: true
+latencyTest:
+  timeout: 200
+  concurrency: 2
+providers:
+  - name: one
+    type: json
+    api: https://api.empty/mirrors
+    path: mirrors
+    urlField: base
+    statusField: status
+    okValues: [ok]
+`,
+      'utf8',
+    );
+
+    const emptyFetch = (async (input: unknown) => {
+      if (String(input) === 'https://api.empty/mirrors')
+        return text(JSON.stringify({ mirrors: [{ base: 'https://dead.example', status: 'failed' }] }));
+      return text('not found', 404);
+    }) as typeof fetch;
+
+    expect(await getRankedGithubProxies(file, { fetchImpl: emptyFetch })).toEqual([]);
+  });
 });

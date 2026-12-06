@@ -20,9 +20,11 @@ export interface MergedCandidate {
 
 export interface RankedProxy {
   url: string;
-  /** 本机实测延迟（毫秒） */
+  /** 本机实测延迟（毫秒）；fallback 项固定为 0 */
   latency: number;
   /** 首个来源 */
   source: string;
   sources: string[];
+  /** 来自 githubProxy.yaml 的 fallback，不是实测结果，不写缓存 */
+  fallback?: boolean;
 }

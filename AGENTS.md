@@ -229,7 +229,9 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 本地测速只看本机实测；API 返回的 `latency` 只用于预过滤，不参与排序。超时和非 200 的剔除。
 - 每轮本地测速生成一个时间片值，追加为 target 的 `t=<毫秒时间戳>` 查询参数；同一轮所有代理共用一个值，
   已有 `t` 覆盖，其他 query/hash 保留，避免代理或 CDN 命中旧缓存。
-- 全部失败返回固定的`https://gh-proxy.org`
+- 全部候选为空（`skipApiFailed` 过滤后）或本轮测速全部失败时，返回 `githubProxy.yaml` 的 `fallback`；
+  `fallback` 省略或为 `null`（默认）时不兜底，返回空数组。fallback 项标记 `fallback: true`、`latency: 0`、
+  `sources: ['fallback']`，**不写入 latency 缓存**，也不参与 `latencyKeyOf`。
 - 代理使用方式是前缀拼接：`{proxy}/https://raw.githubusercontent.com/...`。
 
 ### 5.2 来源（sources）

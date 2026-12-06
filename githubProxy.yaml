@@ -13,6 +13,9 @@ proxies:                    # 静态代理，优先于 providers，并与它们�
   - https://gh-proxy.com
   - https://gh.dpik.top
 
+# 可选；候选为空或本轮全部测速失败时的兜底代理前缀。省略/null 表示不兜底（返回空数组）
+fallback: https://gh-proxy.org
+
 providers:
   - name: hiwiki
     type: json

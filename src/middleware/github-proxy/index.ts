@@ -18,7 +18,7 @@ import {
   type LatencyHit,
 } from './cache';
 import { rankByLatency } from './latency';
-import { mergeCandidates } from './normalize';
+import { mergeCandidates, normalizeProxyUrl } from './normalize';
 import type { ProxyCandidate, RankedProxy } from './types';
 
 export type { RankedProxy, ProxyCandidate, MergedCandidate } from './types';
@@ -85,6 +85,17 @@ export async function getRankedGithubProxies(
     } catch (e) {
       logger.warn(`[github-proxy] 写入缓存失败: ${describeError(e)}`);
     }
+  };
+
+  /**
+   * 候选为空或本轮全部测速失败时的兜底项。
+   * 不写 latency 缓存，也不参与 latencyKeyOf，避免把「本轮全挂」固化进缓存。
+   */
+  const fallbackList = (reason: string): RankedProxy[] => {
+    const url = cfg.fallback ? normalizeProxyUrl(cfg.fallback) : null;
+    if (!url) return [];
+    logger.warn(`[github-proxy] ${reason}；使用 fallback: ${url}`);
+    return [{ url, latency: 0, source: 'fallback', sources: ['fallback'], fallback: true }];
   };
 
   const collected: ProxyCandidate[] = cfg.proxies.map((url) => ({
@@ -156,7 +167,7 @@ export async function getRankedGithubProxies(
       `[github-proxy] 合并去重后 ${merged.length} 个，` +
         `${skipApiFailed ? `跳过 API 标记失败的后剩 ${candidates.length} 个，` : ''}开始本机测速`
     );
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) return fallbackList('没有可用候选');
 
     const latencyKey = latencyKeyOf(candidates, cfg.latencyTest);
     const latencyLabel = (hit: LatencyHit): string =>
@@ -168,7 +179,9 @@ export async function getRankedGithubProxies(
       logger.info(
         `[github-proxy] 测速${latencyLabel(cachedLatency)}；可用 ${cachedLatency.proxies.length}/${candidates.length}`
       );
-      return cachedLatency.proxies;
+      return cachedLatency.proxies.length > 0
+        ? cachedLatency.proxies
+        : fallbackList(`缓存测速结果为空（${latencyLabel(cachedLatency)}）`);
     }
 
     const ranked = await singleFlight(
@@ -179,7 +192,9 @@ export async function getRankedGithubProxies(
           logger.info(
             `[github-proxy] 测速${latencyLabel(fresh)}；可用 ${fresh.proxies.length}/${candidates.length}`
           );
-          return fresh.proxies;
+          return fresh.proxies.length > 0
+            ? fresh.proxies
+            : fallbackList(`缓存测速结果为空（${latencyLabel(fresh)}）`);
         }
 
         const measured = await rankByLatency(candidates, {
@@ -190,7 +205,7 @@ export async function getRankedGithubProxies(
         logger.info(
           `[github-proxy] 可用 ${measured.length}/${candidates.length}`
         );
-        return measured;
+        return measured.length > 0 ? measured : fallbackList('本轮测速全部失败');
       }
     );
     return ranked;

@@ -321,6 +321,11 @@ export const GithubProxyConfigSchema = z.object({
   /** 缓存文件，相对 githubProxy.yaml 所在目录 */
   cacheFile: z.string().min(1).default('./githubProxy.cache.json'),
   proxies: z.array(z.string().min(1)).default([]),
+  /**
+   * 兜底代理前缀：候选为空或本轮全部测速失败时返回它。
+   * null（默认）表示不兜底，返回空数组。
+   */
+  fallback: z.string().url().nullable().default(null),
   latencyTest: z
     .object({
       target: z.string().url().default(DEFAULT_LATENCY_TARGET),

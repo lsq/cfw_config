@@ -131,6 +131,9 @@ Stage 2 会写入 `outputs/{source}/nodp/.nodp-meta.json` 记录节点来源，S
 缓存文件默认是配置文件同目录的 `githubProxy.cache.json`，可用 `cacheFile` 覆盖，设为 `0` 关闭。
 同一进程内并发调用会共享正在进行的测速。
 
+`githubProxy.yaml` 的 `fallback`（可选，默认 `null`）是兜底代理前缀：候选为空或本轮测速全部失败时返回它
+（标记 `fallback: true`，不写入缓存）；省略时返回空数组，下载器会退化为直连。
+
 产物：
 
 ```
