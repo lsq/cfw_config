@@ -116,8 +116,28 @@ describe('getRankedGithubProxies source cache', () => {
     expect(third).toHaveLength(2);
     expect(calls).toContain(JSON_API);
     expect(calls).toContain(TS_RAW);
+    // 源缓存与 latency 缓存同时过期，但代理未到 nextTest：不再全量重测，
+    // 结果仍来自持久状态（lastOk 在 TTL 内）。
     expect(
       calls.some((url) => url.startsWith('https://json-proxy.example/'))
+    ).toBe(false);
+    expect(
+      calls.some((url) => url.startsWith('https://ts-proxy.example/'))
+    ).toBe(false);
+
+    // --force 等价于全量校准：忽略 nextTest，本轮重测
+    calls.length = 0;
+    const forced = await getRankedGithubProxies(file, {
+      fetchImpl: impl,
+      now: () => clock,
+      force: true,
+    });
+    expect(forced).toHaveLength(2);
+    expect(
+      calls.some((url) => url.startsWith('https://json-proxy.example/'))
+    ).toBe(true);
+    expect(
+      calls.some((url) => url.startsWith('https://ts-proxy.example/'))
     ).toBe(true);
   });
 

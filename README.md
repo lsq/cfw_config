@@ -132,7 +132,21 @@ Stage 2 会写入 `outputs/{source}/nodp/.nodp-meta.json` 记录节点来源，S
 缓存文件默认是配置文件同目录的 `githubProxy.cache.json`，可用 `cacheFile` 覆盖，设为 `0` 关闭。
 同一进程内并发调用会共享正在进行的测速。
 
-`githubProxy.yaml` 的 `fallback`（可选，默认 `null`）是兜底代理前缀：候选为空或本轮测速全部失败时返回它
+代理池采用**增量测速 + 评分排序**（缓存 `version: 2`）：每轮只测到期代理、未到期抽样和金丝雀，
+其余沿用历史 EWMA。排序按 `score = (stability*0.4 + delay*0.3)/0.7` 降序，
+失败不改 `delayEwma` 只降置信度，连续失败 >= 3 次指数退避（上限 7 天），超过 `goneAfterDays` 未出现的代理从缓存删除。
+相关配置（全部有默认值）：
+
+```yaml
+scheduler: { sampleRatio: 0.1, fullRunEveryHours: 24, goneAfterDays: 7, resultTtlHours: 12 }
+guard: { canaryCount: 3, canaryFailThreshold: 0.5, retryTimeoutMs: 8000 }
+scoring: { profile: latency }
+```
+
+金丝雀失败率超过 `canaryFailThreshold` 时判定本轮环境异常，丢弃所有失败记录；
+`getRankedGithubProxies(path, { force: true })` 等价于全量校准。
+
+`githubProxy.yaml` 的 `fallback`（可选，默认 `null`）是兜底代理前缀：候选为空或本轮没有任何可用代理时返回它
 （标记 `fallback: true`，不写入缓存）；省略时返回空数组，下载器会退化为直连。
 
 产物：

@@ -6,5 +6,9 @@ export {
   successRate,
 } from './interval';
 export type { NodeKind } from './interval';
-export { selectDue } from './select-due';
-export type { SelectDueOptions } from './select-due';
+export { selectDue, selectDueItems } from './select-due';
+export type {
+  DueCandidate,
+  GenericSelectDueResult,
+  SelectDueOptions,
+} from './select-due';

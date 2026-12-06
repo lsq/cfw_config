@@ -173,6 +173,22 @@ proxies: # 可选，静态代理；与 providers 结果一起参与本地测速
   - https://gh-proxy.com
   - https://gh.dpik.top
 
+fallback: https://gh-proxy.org # 可选，默认 null；候选为空或本轮无可用代理时返回
+
+scheduler: # 可选，增量调度；全部有默认值
+  sampleRatio: 0.1 # 未到期代理的漂移抽样比例
+  fullRunEveryHours: 24 # 定期全量校准
+  goneAfterDays: 7 # 超过该天数未出现的代理从缓存删除
+  resultTtlHours: 12 # 排序输出时 lastOk 的保质期
+
+guard: # 可选，误判保护
+  canaryCount: 3 # 每轮强制重测的稳定代理数
+  canaryFailThreshold: 0.5 # 超过则丢弃本轮所有失败记录
+  retryTimeoutMs: 8000 # 稳定代理首次失败的二次确认超时；0 表示不重试
+
+scoring:
+  profile: latency
+
 providers:
   - name: hiwiki
     type: json
@@ -229,10 +245,59 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - 本地测速只看本机实测；API 返回的 `latency` 只用于预过滤，不参与排序。超时和非 200 的剔除。
 - 每轮本地测速生成一个时间片值，追加为 target 的 `t=<毫秒时间戳>` 查询参数；同一轮所有代理共用一个值，
   已有 `t` 覆盖，其他 query/hash 保留，避免代理或 CDN 命中旧缓存。
-- 全部候选为空（`skipApiFailed` 过滤后）或本轮测速全部失败时，返回 `githubProxy.yaml` 的 `fallback`；
+- 全部候选为空（`skipApiFailed` 过滤后）或本轮没有任何可用代理时，返回 `githubProxy.yaml` 的 `fallback`；
   `fallback` 省略或为 `null`（默认）时不兜底，返回空数组。fallback 项标记 `fallback: true`、`latency: 0`、
   `sources: ['fallback']`，**不写入 latency 缓存**，也不参与 `latencyKeyOf`。
 - 代理使用方式是前缀拼接：`{proxy}/https://raw.githubusercontent.com/...`。
+
+#### 5.1.1 增量测速与评分（缓存 v2）
+
+代理池**不再每轮全量实测**。缓存文件从 `version: 1` 升到 `2`，新增 `proxies`（代理 URL 级持久状态）和 `meta`：
+
+```jsonc
+{
+  "version": 2,
+  "entries": { "<sourceKey>": { "at": 0, "items": [...] } },   // 不变
+  "latency": { "<latencyKey>": { "at": 0, "proxies": [...] } }, // 不变
+  "proxies": {
+    "<normalizedUrl>": {
+      "url": "...", "sources": [...],
+      "firstSeen": 0, "lastSeen": 0, "lastTest": 0 | null, "lastOk": 0 | null,
+      "testCnt": 0, "okCnt": 0, "failStreak": 0,
+      "delayEwma": 0 | null, "nextTest": 0, "lastError": "..."
+    }
+  },
+  "meta": { "lastFullAt": 0, "scoreVersion": 2 }
+}
+```
+
+- 状态字段与 `incremental` 的 `NodeState` 对齐（`speedEwma` 除外，代理不测带宽）；
+  `nextInterval` / `successRate` / `ewma` / `latencyConfidence` / `scoreNode` / `selectDueItems` 直接从
+  `src/incremental` 复用，**不复制代码**。依赖方向是 `middleware/github-proxy` → `incremental`，无环。
+- 每轮待测集合 = **到期（`nextTest <= now`）+ 未到期随机抽样 `sampleRatio` + 金丝雀**。
+  成功代理 1~2h、WARM 4~6h、失败 1~2 次 6~12h、连续失败 >= 3 次指数退避 24h→48h→96h（上限 7 天），
+  带 ±20% 抖动。
+- **金丝雀**：从 `testCnt >= 2 && successRate >= 0.8 && failStreak === 0` 的代理里挑 `canaryCount` 个强制重测；
+  失败率超过 `canaryFailThreshold` 判定本轮环境异常，**丢弃本轮所有失败记录**（只应用成功结果）。
+- **失败二次确认**：`failStreak === 0 && successRate >= 0.8` 的代理首次失败时，用 `retryTimeoutMs` 再测一次。
+- **TTL**：排序输出时 `lastOk` 超过 `resultTtlHours` 或 `failStreak >= 3` 的代理不输出。
+- **GONE**：超过 `goneAfterDays` 未出现在候选里的代理从缓存删除；`flush` 时显式删除的条目不会被磁盘旧条目复活。
+- **评分**（对齐 `scoreNode` 的 `latency` 档）：
+  `score = (stability * 0.4 + delayScore(delayEwma) * latencyConfidence * 0.3) / 0.7`；
+  排序为 **score 降序 → delayEwma 升序 → url 字典序**。失败不改 `delayEwma`，只降置信度。
+- `updateInterval` 现在控制的是「**整轮排序结果**多久强制重算一次」：`latency` 缓存命中时直接返回上次排序
+  （只刷新 `lastSeen`），未命中才走 `selectDueItems` 增量测速。`updateInterval: 0` 时无持久状态，退化为全量测速。
+- **v1 → v2 迁移**：`entries` / `latency` 原样保留；`proxies` 从最后一次 `latency` 条目反推
+  （`lastOk = lastTest = at`、`testCnt = okCnt = 1`、`delayEwma = latency`、`nextTest = 0` 即立即重测）。
+- 新增配置（全部有默认值，旧 `githubProxy.yaml` 无需修改）：
+
+  ```yaml
+  scheduler: { sampleRatio: 0.1, fullRunEveryHours: 24, goneAfterDays: 7, resultTtlHours: 12 }
+  guard: { canaryCount: 3, canaryFailThreshold: 0.5, retryTimeoutMs: 8000 }
+  scoring: { profile: latency }
+  ```
+
+- `getRankedGithubProxies()` 新增 `force`（等价全量校准，忽略 `nextTest` 和 latency 缓存）和 `random`（测试注入）选项。
 
 ### 5.2 来源（sources）
 

@@ -10,9 +10,10 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import type { GithubProxySource } from '../../config/schema';
+import { SCORE_VERSION, type ProxyState } from './state';
 import type { MergedCandidate, ProxyCandidate, RankedProxy } from './types';
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 const DEFAULT_STALE_LOCK_MS = 10_000;
 const DEFAULT_LOCK_RETRY_MS = 50;
@@ -32,6 +33,14 @@ interface CacheFile {
   version: number;
   entries: Record<string, CacheEntry>;
   latency?: Record<string, LatencyEntry>;
+  /** v2 新增：代理 URL 级持久状态 */
+  proxies?: Record<string, ProxyState>;
+  meta?: CacheMeta;
+}
+
+export interface CacheMeta {
+  lastFullAt: number;
+  scoreVersion: number;
 }
 
 interface LockInfo {
@@ -156,13 +165,82 @@ function parseLatencyEntry(value: unknown): LatencyEntry | null {
   return { at: value.at, proxies };
 }
 
+function toProxyState(value: unknown): ProxyState | null {
+  if (!isRecord(value)) return null;
+  const { url, sources, firstSeen, lastSeen, testCnt, okCnt, failStreak, nextTest } = value;
+  if (typeof url !== 'string' || !url.trim()) return null;
+  if (!Array.isArray(sources)) return null;
+
+  const num = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const optNum = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+  const state: ProxyState = {
+    url,
+    sources: sources.filter((s): s is string => typeof s === 'string'),
+    firstSeen: num(firstSeen, 0),
+    lastSeen: num(lastSeen, 0),
+    lastTest: optNum(value.lastTest),
+    lastOk: optNum(value.lastOk),
+    testCnt: num(testCnt, 0),
+    okCnt: num(okCnt, 0),
+    failStreak: num(failStreak, 0),
+    delayEwma: optNum(value.delayEwma),
+    nextTest: num(nextTest, 0),
+  };
+  if (typeof value.lastError === 'string') state.lastError = value.lastError;
+  return state;
+}
+
+/** v1 缓存没有 proxies 表；从最后一次 latency 条目反推初始化。 */
+function migrateV1Proxies(
+  latency: Map<string, LatencyEntry>
+): Map<string, ProxyState> {
+  const states = new Map<string, ProxyState>();
+  for (const entry of latency.values()) {
+    for (const proxy of entry.proxies) {
+      const existing = states.get(proxy.url);
+      // 多个 latency 条目并存时保留 at 较新的那个
+      if (existing && existing.lastOk !== null && existing.lastOk >= entry.at)
+        continue;
+      states.set(proxy.url, {
+        url: proxy.url,
+        sources: [...proxy.sources],
+        firstSeen: entry.at,
+        lastSeen: entry.at,
+        lastTest: entry.at,
+        lastOk: entry.at,
+        testCnt: 1,
+        okCnt: 1,
+        failStreak: 0,
+        delayEwma: proxy.latency,
+        // 立即到期：迁移后的第一轮会重新实测
+        nextTest: 0,
+      });
+    }
+  }
+  return states;
+}
+
 interface CacheData {
   entries: Map<string, CacheEntry>;
   latency: Map<string, LatencyEntry>;
+  proxies: Map<string, ProxyState>;
+  meta: CacheMeta;
+}
+
+function defaultMeta(): CacheMeta {
+  return { lastFullAt: 0, scoreVersion: SCORE_VERSION };
 }
 
 async function readCacheFile(file: string): Promise<CacheData> {
-  const data: CacheData = { entries: new Map(), latency: new Map() };
+  const data: CacheData = {
+    entries: new Map(),
+    latency: new Map(),
+    proxies: new Map(),
+    meta: defaultMeta(),
+  };
 
   let raw: string;
   try {
@@ -179,11 +257,11 @@ async function readCacheFile(file: string): Promise<CacheData> {
     throw new Error(`缓存文件不是合法 JSON: ${file}`);
   }
 
-  if (
-    !isRecord(parsed) ||
-    parsed.version !== CACHE_VERSION ||
-    !isRecord(parsed.entries)
-  ) {
+  if (!isRecord(parsed) || !isRecord(parsed.entries)) {
+    throw new Error(`缓存文件格式不受支持: ${file}`);
+  }
+  const version = parsed.version;
+  if (version !== 1 && version !== CACHE_VERSION) {
     throw new Error(`缓存文件格式不受支持: ${file}`);
   }
 
@@ -200,18 +278,52 @@ async function readCacheFile(file: string): Promise<CacheData> {
       if (entry) data.latency.set(key, entry);
     }
   }
+
+  if (version === 1) {
+    // v1 -> v2：entries / latency 原样保留，proxies 从 latency 反推
+    data.proxies = migrateV1Proxies(data.latency);
+    return data;
+  }
+
+  if (parsed.proxies !== undefined) {
+    if (!isRecord(parsed.proxies)) {
+      throw new Error(`缓存文件格式不受支持: ${file}`);
+    }
+    for (const [key, value] of Object.entries(parsed.proxies)) {
+      const state = toProxyState(value);
+      if (state) data.proxies.set(state.url, state);
+    }
+  }
+  if (isRecord(parsed.meta)) {
+    const lastFullAt = parsed.meta.lastFullAt;
+    const scoreVersion = parsed.meta.scoreVersion;
+    data.meta = {
+      lastFullAt:
+        typeof lastFullAt === 'number' && Number.isFinite(lastFullAt)
+          ? lastFullAt
+          : 0,
+      scoreVersion:
+        typeof scoreVersion === 'number' && Number.isFinite(scoreVersion)
+          ? scoreVersion
+          : SCORE_VERSION,
+    };
+  }
   return data;
 }
 
 async function writeCacheFile(
   file: string,
   entries: Map<string, CacheEntry>,
-  latency: Map<string, LatencyEntry>
+  latency: Map<string, LatencyEntry>,
+  proxies: Map<string, ProxyState>,
+  meta: CacheMeta
 ): Promise<void> {
   const payload: CacheFile = {
     version: CACHE_VERSION,
     entries: Object.fromEntries(entries),
     latency: Object.fromEntries(latency),
+    proxies: Object.fromEntries(proxies),
+    meta,
   };
   const text = `${JSON.stringify(payload, null, 2)}\n`;
   await mkdir(path.dirname(file), { recursive: true });
@@ -288,6 +400,10 @@ async function acquireCacheLock(
 export class GithubProxyCache {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly latency = new Map<string, LatencyEntry>();
+  private readonly proxies = new Map<string, ProxyState>();
+  /** 本进程显式删除的 URL；flush 时不采纳磁盘上的同名旧条目 */
+  private readonly deleted = new Set<string>();
+  private meta: CacheMeta = defaultMeta();
   private loaded = false;
   private dirty = false;
   private mutation = 0;
@@ -304,6 +420,8 @@ export class GithubProxyCache {
     const data = await readCacheFile(this.file);
     for (const [key, entry] of data.entries) this.entries.set(key, entry);
     for (const [key, entry] of data.latency) this.latency.set(key, entry);
+    for (const [key, state] of data.proxies) this.proxies.set(key, state);
+    this.meta = data.meta;
   }
 
   get(key: string, now: number, interval: number): CacheHit | null {
@@ -336,6 +454,42 @@ export class GithubProxyCache {
     this.markDirty();
   }
 
+  /** 代理级持久状态；不存在时返回 undefined。 */
+  getProxyState(url: string): ProxyState | undefined {
+    return this.proxies.get(url);
+  }
+
+  allProxyStates(): ProxyState[] {
+    return [...this.proxies.values()];
+  }
+
+  setProxyState(state: ProxyState): void {
+    this.proxies.set(state.url, state);
+    this.markDirty();
+  }
+
+  deleteProxyStates(urls: readonly string[]): number {
+    let deleted = 0;
+    for (const url of urls) {
+      if (this.proxies.delete(url)) {
+        deleted += 1;
+        // GONE 删除必须胜出，不能被磁盘上的旧条目复活
+        this.deleted.add(url);
+      }
+    }
+    if (deleted > 0) this.markDirty();
+    return deleted;
+  }
+
+  getMeta(): CacheMeta {
+    return { ...this.meta };
+  }
+
+  setMeta(meta: CacheMeta): void {
+    this.meta = { ...meta };
+    this.markDirty();
+  }
+
   private markDirty(): void {
     this.dirty = true;
     this.mutation += 1;
@@ -356,7 +510,28 @@ export class GithubProxyCache {
         const current = this.latency.get(key);
         if (!current || entry.at > current.at) this.latency.set(key, entry);
       }
-      await writeCacheFile(this.file, this.entries, this.latency);
+      // 代理状态按 lastSeen 合并：磁盘上更新的那个胜出；显式删除的条目不复活。
+      for (const [key, state] of onDisk.proxies) {
+        if (this.deleted.has(key)) continue;
+        const current = this.proxies.get(key);
+        if (!current || state.lastSeen > current.lastSeen)
+          this.proxies.set(key, state);
+      }
+      // meta：lastFullAt 取较大值
+      const meta: CacheMeta = {
+        lastFullAt: Math.max(this.meta.lastFullAt, onDisk.meta.lastFullAt),
+        scoreVersion: Math.max(
+          this.meta.scoreVersion,
+          onDisk.meta.scoreVersion
+        ),
+      };
+      await writeCacheFile(
+        this.file,
+        this.entries,
+        this.latency,
+        this.proxies,
+        meta
+      );
     } finally {
       await release();
     }

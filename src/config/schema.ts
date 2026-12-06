@@ -326,6 +326,34 @@ export const GithubProxyConfigSchema = z.object({
    * null（默认）表示不兜底，返回空数组。
    */
   fallback: z.string().url().nullable().default(null),
+  /** 增量调度与评分；全部有默认值，旧配置无需修改 */
+  scheduler: z
+    .object({
+      /** 未到期代理的漂移抽样比例 */
+      sampleRatio: z.number().min(0).max(1).default(0.1),
+      /** 定期全量校准间隔（小时） */
+      fullRunEveryHours: z.number().positive().default(24),
+      /** 超过该天数未出现在候选里的代理从缓存删除 */
+      goneAfterDays: z.number().positive().default(7),
+      /** 排序输出时 lastOk 的保质期（小时） */
+      resultTtlHours: z.number().positive().default(12),
+    })
+    .default({}),
+  guard: z
+    .object({
+      /** 每轮强制重测的稳定代理数量 */
+      canaryCount: z.number().int().nonnegative().default(3),
+      /** 金丝雀失败率超过该值则判定本轮环境异常，丢弃失败记录 */
+      canaryFailThreshold: z.number().min(0).max(1).default(0.5),
+      /** HOT 代理首次失败时的二次确认超时（毫秒）；0 表示不重试 */
+      retryTimeoutMs: z.number().int().nonnegative().default(8000),
+    })
+    .default({}),
+  scoring: z
+    .object({
+      profile: z.enum(['latency']).default('latency'),
+    })
+    .default({}),
   latencyTest: z
     .object({
       target: z.string().url().default(DEFAULT_LATENCY_TARGET),
