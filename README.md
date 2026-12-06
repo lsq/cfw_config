@@ -100,7 +100,8 @@ pnpm generate:jd -- --fetch                           # 请求 https://jiedianle
 避免代理或 CDN 缓存影响测速结果。
 
 `config.yaml` 的 `downloadUpdateInterval`（毫秒）按文件控制 provider 下载复用：文件存在、非空且未过期时跳过下载，
-设为 `0` 表示每次重新下载；该设置不影响 GitHub 代理测速。
+设为 `0` 表示每次重新下载。代理测速与文件缓存解耦：只有至少一个 GitHub 文件确实需要下载时才会
+调用 `getRankedGithubProxies()`；全部命中缓存时直接跳过代理测速。
 
 `config.yaml` 的 `updateInterval`（毫秒）按 `_nodp.yaml` 文件控制 Stage 3 测速结果复用；每个文件独立判断，
 命中时跳过该文件的测速。`test.cacheFingerprint: true`（默认）会用文件内容 hash 判断是否失效，

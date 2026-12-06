@@ -65,7 +65,23 @@ export async function downloadProviders(
   const plan = planDownloads(config.providers);
   await mkdir(config.downloadDir, { recursive: true });
 
-  const needProxy = plan.some((it) => resolveSource(it.url).kind === 'github');
+  const maxAttempts = options.maxProxyAttempts ?? 8;
+  const timeout = options.timeout ?? 20_000;
+  const updateInterval =
+    options.updateInterval ?? config.downloadUpdateInterval;
+
+  // 先判定文件缓存，再决定是否需要代理测速：
+  // 全部命中缓存时直接跳过 getRankedGithubProxies()，不付测速成本。
+  const freshness = await Promise.all(
+    plan.map((item) =>
+      cachedAgeMs(path.join(config.downloadDir, item.fileName), updateInterval)
+    )
+  );
+  const needDownload = plan.filter((_, i) => freshness[i] === null);
+  const needProxy =
+    needDownload.length > 0 &&
+    needDownload.some((it) => resolveSource(it.url).kind === 'github');
+
   let proxies = options.proxies;
   if (!proxies && needProxy) {
     try {
@@ -78,20 +94,22 @@ export async function downloadProviders(
         `[download] 获取 GitHub 代理失败，GitHub 地址将直连: ${describeError(e)}`
       );
     }
+  } else if (!proxies && !needProxy) {
+    logger.info(
+      plan.length > 0
+        ? '[download] 所有文件命中缓存，跳过 GitHub 代理测速'
+        : '[download] 没有需要下载的 provider，跳过 GitHub 代理测速'
+    );
   }
   const proxyList: RankedProxy[] = proxies ?? [];
-  const maxAttempts = options.maxProxyAttempts ?? 8;
-  const timeout = options.timeout ?? 20_000;
-  const updateInterval =
-    options.updateInterval ?? config.downloadUpdateInterval;
 
   const results = await pool(
     plan,
     options.concurrency ?? 4,
-    async (item): Promise<DownloadResult> => {
+    async (item, index): Promise<DownloadResult> => {
       const dest = path.join(config.downloadDir, item.fileName);
       const src = resolveSource(item.url);
-      const ageMs = await cachedAgeMs(dest, updateInterval);
+      const ageMs = freshness[index] ?? null;
       if (ageMs !== null) {
         logger.info(
           `[download] ${item.fileName} ← cache（${Math.round(ageMs / 1000)}s 前）`

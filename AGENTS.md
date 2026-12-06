@@ -260,7 +260,9 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 
 - 输出到共享 `./downloads/`，文件名 `{name}_{URL 路径最后一段}`，去掉 query 和 hash。
 - `downloadUpdateInterval`（毫秒，默认 `0`）按目标文件逐个判断：文件存在、非空且 mtime 年龄小于间隔时跳过下载，
-  返回 `via: 'cache'`；过期或缺失才重新下载。该设置只影响下载文件，仍会执行 GitHub 代理测速。
+  返回 `via: 'cache'`；过期或缺失才重新下载。
+  **代理测速与文件缓存解耦**：先判定文件缓存，只有「至少有一个 GitHub 文件确实需要下载」时才调用
+  `getRankedGithubProxies()`；全部命中缓存（或没有 GitHub 地址）时直接跳过代理测速。
   - `.../source/clash-meta.yaml` → `fanpx_clash-meta.yaml`
   - `https://www.xrayvip.com/free.txt` → `xrayvip_free.txt`
 - `mode` 不影响 Stage 1：`normal`、`skipTest`、`unused` 的 provider 都会下载。
