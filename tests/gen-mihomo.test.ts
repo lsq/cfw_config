@@ -7,6 +7,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -22,6 +23,7 @@ const githubProxyMock = vi.hoisted(() => ({
   })),
 }));
 
+// genMihomo.js 已不再 import githubProxy.js；保留 mock 以防回归。
 vi.mock('../githubProxy.js', () => githubProxyMock);
 
 const genMihomo = await import('../genMihomo.js');
@@ -494,5 +496,170 @@ templateset: 1
         'utf8'
       )
     ).toContain('jd-tested');
+  });
+});
+
+describe('genMihomo github proxy resolver', () => {
+  const templateExtra = `templates:
+  - name: test-template
+    url: https://gh-proxy.org/https://example.com/template.yaml
+    providersAnchorUrl: PU
+    providersAnchorFile: PF
+    providersDir: proxy_providers
+    interval: 3600
+templateset: 1
+`;
+
+  // method 2 的模板下载带 useCache=true（1 天），用例前清掉缓存才能观测到实际请求 URL
+  beforeEach(async () => {
+    await rm(templateFile, { force: true });
+  });
+
+  it('method 2 使用中间件排序结果替换默认代理', async () => {
+    const dir = await tempDir();
+    const configPath = await writeBaseConfig(dir, templateExtra);
+    await writeFile(
+      path.join(dir, 'jd.yaml'),
+      '- name: jd\n  type: yaml\n  url: [https://example.com/jd.yaml]\n',
+      'utf8'
+    );
+    mockDownloads();
+    const downloaded: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      downloaded.push(url);
+      if (url === 'https://example.com/jd.yaml') return { data: nodeYaml('jd1') };
+      if (url === 'https://fast-proxy.example/https://example.com/template.yaml') {
+        return {
+          data: `proxy-providers:
+  PF: &PF { type: file, interval: 3600 }
+  PU: &PU { type: http, interval: 3600 }
+  old:
+    <<: *PU
+    url: https://old.example/x
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [old]
+rules: []
+`,
+        };
+      }
+      throw new Error(`unexpected download: ${url}`);
+    });
+
+    const resolverCalls: string[] = [];
+    const text = await genMihomo.genClashCfg({
+      configPath,
+      source: 'jiedian',
+      method: 2,
+      useTested: false,
+      miCfg: path.join(dir, 'http.yaml'),
+      githubProxyResolver: async (p: string) => {
+        resolverCalls.push(p);
+        return 'https://fast-proxy.example';
+      },
+    });
+
+    // 解析器收到的是 config.yaml 路径
+    expect(resolverCalls).toEqual([configPath]);
+    // 模板下载走了中间件给出的代理前缀
+    expect(downloaded).toContain(
+      'https://fast-proxy.example/https://example.com/template.yaml'
+    );
+    expect(text).toContain('url: https://example.com/jd.yaml');
+    expect(githubProxyMock.getFastestProxy).not.toHaveBeenCalled();
+  });
+
+  it('解析器失败时回退 defaultProxy', async () => {
+    const dir = await tempDir();
+    const configPath = await writeBaseConfig(dir, templateExtra);
+    await writeFile(
+      path.join(dir, 'jd.yaml'),
+      '- name: jd\n  type: yaml\n  url: [https://example.com/jd.yaml]\n',
+      'utf8'
+    );
+    const downloaded: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      downloaded.push(url);
+      if (url === 'https://example.com/jd.yaml') return { data: nodeYaml('jd1') };
+      if (url === 'https://gh-proxy.org/https://example.com/template.yaml') {
+        return {
+          data: `proxy-providers:
+  PF: &PF { type: file, interval: 3600 }
+  PU: &PU { type: http, interval: 3600 }
+  old:
+    <<: *PU
+    url: https://old.example/x
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [old]
+rules: []
+`,
+        };
+      }
+      throw new Error(`unexpected download: ${url}`);
+    });
+
+    const text = await genMihomo.genClashCfg({
+      configPath,
+      source: 'jiedian',
+      method: 2,
+      useTested: false,
+      miCfg: path.join(dir, 'http.yaml'),
+      githubProxyResolver: async () => {
+        throw new Error('middleware down');
+      },
+    });
+
+    expect(downloaded).toContain(
+      'https://gh-proxy.org/https://example.com/template.yaml'
+    );
+    expect(text).toContain('url: https://example.com/jd.yaml');
+  });
+
+  it('解析器返回 null（无可用候选）时回退 defaultProxy', async () => {
+    const dir = await tempDir();
+    const configPath = await writeBaseConfig(dir, templateExtra);
+    await writeFile(
+      path.join(dir, 'jd.yaml'),
+      '- name: jd\n  type: yaml\n  url: [https://example.com/jd.yaml]\n',
+      'utf8'
+    );
+    const downloaded: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      downloaded.push(url);
+      if (url === 'https://example.com/jd.yaml') return { data: nodeYaml('jd1') };
+      if (url === 'https://gh-proxy.org/https://example.com/template.yaml') {
+        return {
+          data: `proxy-providers:
+  PF: &PF { type: file, interval: 3600 }
+  PU: &PU { type: http, interval: 3600 }
+  old:
+    <<: *PU
+    url: https://old.example/x
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [old]
+rules: []
+`,
+        };
+      }
+      throw new Error(`unexpected download: ${url}`);
+    });
+
+    await genMihomo.genClashCfg({
+      configPath,
+      source: 'jiedian',
+      method: 2,
+      useTested: false,
+      miCfg: path.join(dir, 'http.yaml'),
+      githubProxyResolver: async () => null,
+    });
+
+    expect(downloaded).toContain(
+      'https://gh-proxy.org/https://example.com/template.yaml'
+    );
   });
 });

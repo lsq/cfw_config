@@ -255,6 +255,13 @@ URL 重复时保留所有来源，且 `config` 来源排在前面；即使 provi
 - `parse.js` 的 `custom`、`flClashNode`、`jiedian` profile 分别路由到同名来源，其他 profile 继续走原有合并逻辑。
 - 根目录 CFW 脚本依赖链（`parse.js`、`genMihomo.js`、`get_newpac.js`、`githubProxy.js`、`getFastGit.js`、
   `updateUri.js`、`mihomo-sources.js`）使用 ESM，不写 `require()` / `module.exports`。
+- `genMihomo.js` 的 method 2 不再 import `githubProxy.js` 的 `getFastestProxy()`，改用
+  `getMostFastProxy(configPath, options)`：同进程 dynamic import `lib/index.mjs`，调用
+  `loadConfig()` + `getRankedGithubProxies()`，因此与 download 阶段共享 `githubProxy.cache.json`、
+  single-flight 和评分排序。失败或无可用候选时回退 `defaultProxy`（`https://gh-proxy.org`）。
+  `options.githubProxyResolver` 可注入（测试用），与 `options.testRunner` 同一套约定。
+- `githubProxy.js` / `getFastGit.js` 保留文件本身（`test/` 下仍有独立脚本引用），
+  但 CFW 生成链路不再依赖它们。
 
 ### 5.3 Stage 1 下载与文件名
 

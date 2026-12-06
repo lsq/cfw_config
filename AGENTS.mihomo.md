@@ -157,6 +157,11 @@ const newRaw = await genClashCfg({
 `parse.js`、`genMihomo.js`、`get_newpac.js`、`githubProxy.js`、`getFastGit.js`、
 `updateUri.js`、`mihomo-sources.js` 均按 ESM 运行；不要改回 `require()` / `module.exports`。
 
+`genMihomo.js` 的 method 2 复用 GitHub 代理中间件：`getMostFastProxy()` 同进程 dynamic import
+`lib/index.mjs`，调用 `loadConfig()` + `getRankedGithubProxies()`，与 download 阶段共享
+`githubProxy.cache.json`、single-flight 和评分排序；失败或无可用候选时回退 `https://gh-proxy.org`。
+不再 import `githubProxy.js` 的 `getFastestProxy()`（文件保留，`test/` 下仍有脚本引用）。
+
 `genClashCfg` 新增选项：
 
 - `source`

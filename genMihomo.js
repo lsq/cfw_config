@@ -11,7 +11,6 @@ import {
   restartMihomo,
   createSymlink,
 } from './get_newpac.js';
-import { getFastestProxy } from './githubProxy.js';
 import { linkToClash } from './lib/converter.mjs';
 import { getFlclashNode } from './lib/fetchFlclashnode.mjs';
 import {
@@ -875,9 +874,9 @@ async function methodTwo(config, mihomoCfg, context = {}) {
   }
   if (!template) throw new Error('模板未找到');
 
-  // 2. 切换github 最快代理
-  const proxyResult = await getFastestProxy();
-  const mostFastProxy = proxyResult.success ? proxyResult.source : defaultProxy;
+  // 2. 切换github 最快代理：优先用中间件的本机实测排序，失败回退 defaultProxy
+  const mostFastProxy =
+    (await getMostFastProxy(context.configPath, context.options)) ?? defaultProxy;
   // 下载模板为主配置
   const remoteFilename = path.basename(template.url);
   const localFilename = `${template.name}_${remoteFilename}`;
@@ -1025,7 +1024,7 @@ async function loadPipeline() {
     await fs.access(entry);
   } catch {
     throw new Error(
-      `testBeforeGenerate 需要先构建库入口: ${entry} 不存在，请运行 pnpm build`
+      `需要先构建库入口: ${entry} 不存在，请运行 pnpm build`
     );
   }
   if (!pipelineImport) {
@@ -1035,6 +1034,51 @@ async function loadPipeline() {
     });
   }
   return pipelineImport;
+}
+
+/**
+ * 通过 GitHub 代理中间件取得本机实测最快的代理前缀。
+ * 与 `pnpm dev proxy` / download 阶段同进程复用 `githubProxy.cache.json`、
+ * single-flight 和评分排序，不再走 githubProxy.js 的固定源顺序试。
+ * 失败或没有候选时返回 null，由调用方回退 defaultProxy。
+ * `options.githubProxyResolver` 可注入（测试用），与 testRunner 同一套约定。
+ */
+async function getMostFastProxy(configPath, options = {}) {
+  if (typeof options.githubProxyResolver === 'function') {
+    try {
+      return (await options.githubProxyResolver(configPath)) ?? null;
+    } catch (e) {
+      console.warn(
+        `[mihomo] githubProxyResolver 失败，回退 ${defaultProxy}: ${e.message}`
+      );
+      return null;
+    }
+  }
+  if (typeof configPath !== 'string' || !configPath) return null;
+  try {
+    const pipeline = await loadPipeline();
+    if (typeof pipeline.loadConfig !== 'function' ||
+        typeof pipeline.getRankedGithubProxies !== 'function') {
+      console.warn('[mihomo] lib/index.mjs 未导出 GitHub 代理中间件，回退默认代理');
+      return null;
+    }
+    const config = await pipeline.loadConfig(configPath);
+    const ranked = await pipeline.getRankedGithubProxies(config.githubProxyConfig);
+    const best = ranked[0];
+    if (!best) {
+      console.warn(`[mihomo] GitHub 代理中间件没有可用候选，回退 ${defaultProxy}`);
+      return null;
+    }
+    console.log(
+      `[mihomo] GitHub 代理中间件：${best.url}（${best.latency}ms，来源 ${best.sources.join(', ')}）`
+    );
+    return best.url;
+  } catch (e) {
+    console.warn(
+      `[mihomo] GitHub 代理中间件失败，回退 ${defaultProxy}: ${e.message}`
+    );
+    return null;
+  }
 }
 
 async function runTestForSource(resolved, configPath, options) {
