@@ -1,7 +1,7 @@
 {
   "name": "axios-example",
   "version": "1.0.0",
-  "packageManager": "pnpm@12.28.0",
+  "packageManager": "pnpm@12.29.0",
   "description": "Aggregate, dedupe and test Clash proxies from multiple providers",
   "author": "lsq",
   "type": "module",
