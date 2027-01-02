@@ -226,7 +226,7 @@ importers:
         version: 3.0.3
       js-yaml:
         specifier: ^4.1.1
-        version: 4.3.3
+        version: 4.4.1
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -2731,8 +2731,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  js-yaml@4.3.3:
-    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
+  js-yaml@4.4.1:
+    resolution: {integrity: sha512-svwIS0SE9q6RonYg6FL30Xo+7Lia6Rr4/YcsYiOjxmxjiMQIiaAtB/qD8/8hgmyEJ+UM1eckVlHRbN9Ambu6VQ==}
     hasBin: true
 
   js-yaml@5.5.0:
@@ -6740,7 +6740,7 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  js-yaml@4.3.3:
+  js-yaml@4.4.1:
     dependencies:
       argparse: 2.0.1
 
